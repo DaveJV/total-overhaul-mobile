@@ -23,11 +23,11 @@ This documentation describes the v0.1.0-alpha workflow for converting an existin
 | Runtime success | Never claimed by a build or transfer result; the only reference run is the user-reported S24 Ultra result in [limitations](limitations.md) |
 | Other phones, other engine builds, water and view-distance tuning, broad quest/Lua/audio coverage | Unverified |
 
-## Interface status
+## Interface
 
-The reviewed alpha interface exposes one `tom` entry point with `build`, `stage`, `deploy`, `verify`, and `clean` commands. The shared contracts are fixed by the alpha review and are implemented during integration. This documentation describes that target interface and labels command examples provisional where the exact option placement or selector flag is not yet fixed by the integration commit.
+The alpha interface exposes one installed `tom` entry point with `build`, `stage`, `deploy`, `verify`, and `clean` commands. The shared contracts are fixed by the alpha review and are implemented on this branch.
 
-Do not infer additional flags from these pages. Only the flags named in the alpha review and integration help text are supported.
+Do not infer additional flags from these pages. Use `tom <command> --help` for the exact option list.
 
 ## Safety rules
 

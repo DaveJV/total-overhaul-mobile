@@ -26,7 +26,7 @@ from .adb import (
     timeout_for,
 )
 from .devices import DeviceRow
-from .safepaths import UnsafePath, validate_target_path
+from ..paths import UnsafePath, validate_target_path
 
 MAX_REMOTE_PATH_BYTES = 4096
 MAX_LISTING_RECORD_BYTES = 8 * 1024

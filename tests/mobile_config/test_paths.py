@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mobile_config.paths import (
+from total_overhaul_mobile.mobile_config.paths import (
     TargetPathError,
     build_layout,
     install_root_from_vfs,

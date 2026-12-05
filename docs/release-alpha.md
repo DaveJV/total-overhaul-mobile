@@ -1,4 +1,4 @@
-﻿# v0.1.0-alpha release specification
+# v0.1.0-alpha release specification
 
 ## User-owned inputs
 The tool converts a user-installed Morrowind and Modding-OpenMW Total Overhaul profile. Users obtain the game and overhaul themselves from legitimate sources and follow the official overhaul installation instructions. Accept explicit source config, game and output paths; discover candidates only with confirmation. Never bundle, distribute, download or rehost third-party game/mod assets. Keep sources and existing saves read-only. Generated assets, logs, hashes and local paths stay outside Git.

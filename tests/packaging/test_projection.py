@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from packaging.projection import load_projection
+from total_overhaul_mobile.packaging.projection import load_projection
 
 
 class ProjectionTests(unittest.TestCase):

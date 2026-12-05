@@ -5,12 +5,12 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from packaging.assembler import (
+from total_overhaul_mobile.packaging.assembler import (
     StagingInterrupted,
     StagingRefused,
     assemble,
 )
-from packaging.model import Blocker, PlanEntry, StagingPlan
+from total_overhaul_mobile.packaging.model import Blocker, PlanEntry, StagingPlan
 
 from pkg_fixtures import sha256_bytes, write_file
 
@@ -252,7 +252,12 @@ class AssemblerTests(unittest.TestCase):
                 )
 
     def test_transport_and_staging_assembler_never_create_links(self) -> None:
-        source_root = Path(__file__).resolve().parents[2] / "src" / "packaging"
+        source_root = (
+            Path(__file__).resolve().parents[2]
+            / "src"
+            / "total_overhaul_mobile"
+            / "packaging"
+        )
         # The local finalizer intentionally hardlinks immutable verified textures;
         # the transfer path and mutable staging assembler never create links.
         # The transport backend is the only packaging module allowed to spawn a

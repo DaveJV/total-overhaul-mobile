@@ -77,16 +77,42 @@ def build_parser() -> argparse.ArgumentParser:
         "deploy", help="explicit transfer of an assembled bundle (ADB backend required)"
     )
     deploy.add_argument("--bundle", required=True, type=Path)
-    deploy.add_argument("--serial", help="explicit device serial")
+    deploy.add_argument("--config", type=Path, help="TOML configuration file")
+    deploy.add_argument("--serial", help="explicit device serial or ip:port")
     deploy.add_argument(
-        "--apply", action="store_true", help="contact the transport; without it this is a dry run"
+        "--adb",
+        nargs="+",
+        metavar="COMMAND",
+        help="adb command tokens (default: adb); extra tokens support wrappers",
     )
     deploy.add_argument(
-        "--mock-root",
-        type=Path,
-        help="mock transport root (testing only; never a device)",
+        "--verification",
+        choices=("sizes", "full"),
+        help="sizes (default) or opt-in full SHA-256 readback",
     )
-    deploy.add_argument("--reserve-gib", type=float, default=1.0)
+    deploy.add_argument("--reserve-gib", type=float, help="device free-space reserve")
+    deploy.add_argument(
+        "--replace-recognized",
+        action="store_true",
+        help="allow replacing a recognized installation after confirmation",
+    )
+    deploy.add_argument(
+        "--game-root",
+        help="absolute device game root that contains the scoped target (default: target parent)",
+    )
+    deploy.add_argument(
+        "--apply", action="store_true", help="transfer files; without it only the local plan runs"
+    )
+    deploy.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="contact the selected device for preflight only; write nothing",
+    )
+    deploy.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="re-verify an existing journal without pushing files",
+    )
     deploy.add_argument("--json", action="store_true")
 
     clean = sub.add_parser(
@@ -202,36 +228,100 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return status
 
 
+def _deploy_progress(event: Any) -> None:
+    print(
+        f"batch {event.batch_index + 1}/{event.batch_total}: "
+        f"{event.files_done}/{event.files_total} files, "
+        f"{event.bytes_done}/{event.bytes_total} bytes",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _deploy_config(args: argparse.Namespace) -> Any:
+    overrides = {
+        "deploy.adb": getattr(args, "adb", None)[0]
+        if getattr(args, "adb", None)
+        else None,
+        "deploy.serial": getattr(args, "serial", None),
+        "deploy.verification": getattr(args, "verification", None),
+        "deploy.device_reserve_gib": getattr(args, "reserve_gib", None),
+    }
+    return load_config(args.config, overrides)
+
+
 def _cmd_deploy(args: argparse.Namespace) -> int:
+    if args.apply and args.dry_run:
+        print("error: --apply and --dry-run are mutually exclusive", file=sys.stderr)
+        return 2
     try:
         plan = plan_deploy(args.bundle)
-        if not args.apply:
+        if not (args.apply or args.dry_run or args.verify_only):
             payload = plan.to_json()
             if args.json:
                 print(json.dumps(payload, indent=2, ensure_ascii=False))
             else:
-                print(f"dry run: {len(plan.files)} files, {plan.bytes} bytes")
+                print(f"dry run (local only): {len(plan.files)} files, {plan.bytes} bytes")
                 print(f"target: {plan.target_root}")
+                print(f"game root: {plan.game_root}")
+                if plan.config_root:
+                    print(f"config root: {plan.config_root}")
                 print("no transport was contacted; pass --apply to transfer")
             return 0
+
+        config = _deploy_config(args)
+        serial = str(config.require("deploy.serial"))
+        adb = tuple(args.adb) if args.adb else (
+            (str(config.require("deploy.adb")),)
+            if config.get("deploy.adb")
+            else ("adb",)
+        )
+        verification = str(config.get("deploy.verification") or "sizes")
+        reserve_gib = float(config.get("deploy.device_reserve_gib") or 0.0)
         result = deploy_bundle(
             args.bundle,
-            serial=args.serial,
-            mock_root=args.mock_root,
-            reserve_bytes=int(args.reserve_gib * 1024**3),
+            serial=serial,
+            adb_command=adb,
+            verification=verification,
+            reserve_bytes=int(reserve_gib * 1024**3),
+            replace_recognized=args.replace_recognized,
+            dry_run=args.dry_run,
+            verify_only=args.verify_only,
+            game_root=args.game_root,
+            progress=None if args.json else _deploy_progress,
         )
-    except (DeployError, OSError, ValueError) as exc:
+    except (ConfigError, DeployError, OSError, ValueError) as exc:
         if args.json:
-            print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "status": "error",
+                        "error": str(exc),
+                        "code": getattr(exc, "code", None),
+                    },
+                    indent=2,
+                )
+            )
         else:
             print(f"error: {exc}", file=sys.stderr)
         return 2
     if args.json:
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-    else:
-        print(f"completed: {result['completed']}  skipped: {result['skipped']}")
-        print(f"journal: {result['journal']}")
-        print("transfer completion is not runtime verification")
+        print(json.dumps(result.to_json(), indent=2, ensure_ascii=False))
+        return 0
+    print(f"route: {result.route}")
+    print(f"target: {result.target}")
+    print(f"game root: {result.game_root}")
+    print(f"files planned: {result.files_planned}  bytes: {result.bytes_planned}")
+    print(f"files pushed: {result.files_pushed}  skipped: {result.files_skipped}")
+    print(f"transfer complete: {result.transfer_complete}")
+    print(f"verification requested: {result.verification_requested}")
+    print(f"verification achieved: {result.verification_achieved}")
+    print(f"journal: {result.journal}")
+    if result.dry_run:
+        print("dry run: no files were written to the device")
+    elif result.verify_only:
+        print("verify-only: no files were pushed")
+    print("runtime verified: no")
     return 0
 
 

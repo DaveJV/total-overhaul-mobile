@@ -5,15 +5,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mobile_config.generate import (
+from total_overhaul_mobile.mobile_config.generate import (
     GenerateOptions,
     PlanError,
     build_plan,
     write_outputs,
 )
-from mobile_config.profile import GIB
-from mobile_config.settings import parse_settings_text
-from mobile_config.validate import (
+from total_overhaul_mobile.mobile_config.profile import GIB
+from total_overhaul_mobile.mobile_config.settings import parse_settings_text
+from total_overhaul_mobile.mobile_config.validate import (
     parse_openmw_text,
     validate_override_against_plan,
 )

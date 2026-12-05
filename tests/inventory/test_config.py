@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from inventory.config import (
+from total_overhaul_mobile.inventory.config import (
     ConfigError,
     iter_config_entries,
     load_profile,

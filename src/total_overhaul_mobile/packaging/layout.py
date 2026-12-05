@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from mobile_config.paths import (
+from total_overhaul_mobile.mobile_config.paths import (
     TargetPathError,
     classify_source_dir,
     install_root_from_vfs,

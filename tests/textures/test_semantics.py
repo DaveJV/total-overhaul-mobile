@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from textures.semantics import (
+from total_overhaul_mobile.textures.semantics import (
     DEFAULT_CONFIG,
     POLICY_CONDITIONAL,
     POLICY_PROJECT,

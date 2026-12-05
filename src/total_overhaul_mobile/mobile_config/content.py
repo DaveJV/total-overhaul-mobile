@@ -12,10 +12,10 @@ import collections
 import os
 from dataclasses import dataclass, field
 
-from inventory.analyze import CONTENT_EXTENSIONS, resolve_content
-from inventory.config import ConfigModel
-from inventory.kinds import ascii_only_lower, split_extension
-from inventory.scan import resolve_archive
+from total_overhaul_mobile.inventory.analyze import CONTENT_EXTENSIONS, resolve_content
+from total_overhaul_mobile.inventory.config import ConfigModel
+from total_overhaul_mobile.inventory.kinds import ascii_only_lower, split_extension
+from total_overhaul_mobile.inventory.scan import resolve_archive
 
 from .paths import is_within
 

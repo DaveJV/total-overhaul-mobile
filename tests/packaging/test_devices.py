@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from transfer_fixtures import FakeDevice, identity_for, rows_from_device
 
-from packaging.devices import (
+from total_overhaul_mobile.packaging.devices import (
     DeviceError,
     device_identity,
     discover,

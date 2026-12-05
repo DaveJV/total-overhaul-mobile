@@ -21,17 +21,38 @@ This equality is a code and synthetic-test claim. No device has been transferred
 1. Complete a build-only run and keep its output directory unchanged. See [build](build.md).
 2. Install or update user-supplied platform-tools. Check `adb version`; the minimum is 30.0.0 because `adb pair` is required for wireless pairing. The reference host uses 37.0.3.
 3. Choose the target game root. The tool writes to a new scoped installation directory and claims it with `<target>/.tom-install.json`.
-4. Measure the phone's free space immediately before deployment. The hard cap is that value minus the configured reserve; the default reserve is 10 GiB.
-5. Decide whether you need the default `sizes` verification or the opt-in `full` SHA-256 readback. The exact deploy-config key for the level is supplied by the integrated `config.example.toml`; only the two levels `sizes` and `full` are part of the alpha interface.
+4. Measure the phone's free space immediately before deployment. The hard cap is that value minus the configured reserve; the deploy default is 1 GiB (`deploy.device_reserve_gib`), and you can raise it with `--reserve-gib`.
+5. Decide whether you need the default `sizes` verification or the opt-in `full` SHA-256 readback. Use `deploy.verification` in `[deploy]` or `--verification`.
 6. Close anything that writes to the same target. Do not point the deploy at your saves or at unrelated phone data.
 
-For the reviewed interface, the deploy command is:
+The deploy command is:
 
 ```text
-tom deploy --serial <adb-serial-or-host:port>
+tom deploy --bundle <bundle-dir>
+tom deploy --bundle <bundle-dir> --config <total-overhaul-mobile.toml> --serial <adb-serial-or-host:port> --dry-run
+tom deploy --bundle <bundle-dir> --config <total-overhaul-mobile.toml> --serial <adb-serial-or-host:port> --apply
 ```
 
-The `deploy` command and serial-based selection are reviewed. The exact selector flags for choosing between two routes, and the placement of global options, are provisional until integration. Do not assume a default route or a default device.
+Without `--apply` or `--dry-run`, only the local bundle is checked and no device is contacted. `--dry-run` discovers and selects the device, reads identity and free space, and performs the rest of preflight, but writes nothing. `--apply` transfers. `--verify-only` re-checks an existing journal without pushing. `--serial` is always explicit; there is no default device. `--adb` accepts the adb command tokens, defaulting to `adb`.
+
+The deploy options are:
+
+```text
+--bundle PATH             assembled bundle directory
+--config PATH             TOML configuration file
+--serial SERIAL           explicit adb serial or ip:port
+--adb COMMAND [COMMAND…]  adb command tokens (default: adb)
+--verification LEVEL      sizes (default) or full
+--reserve-gib N           device free-space reserve
+--replace-recognized      allow replacing a recognized installation after confirmation
+--game-root PATH          absolute device game root containing the scoped target
+--apply                   transfer files
+--dry-run                 device preflight only; write nothing
+--verify-only             verify an existing journal; push nothing
+--json                    machine-readable output
+```
+
+`deploy.adb`, `deploy.serial`, `deploy.verification` and `deploy.device_reserve_gib` in `[deploy]` supply defaults. Command-line values win. None of these values enter a build stage key. The target itself always comes from the bundle's `manual-transfer.json`; `--game-root` only widens or narrows the safety scope and defaults to the target's parent.
 
 ## Authorize USB debugging
 

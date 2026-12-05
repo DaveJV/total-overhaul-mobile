@@ -9,7 +9,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from mobile_config.profile import GIB, SourceProfile
+from total_overhaul_mobile.mobile_config.profile import GIB, SourceProfile
 
 
 def write_text(path: Path, text: str = "x") -> None:

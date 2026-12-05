@@ -1287,7 +1287,7 @@ def _prompt(message: str) -> bool:
 
 def deploy_main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m packaging.deploy",
+        prog="python -m total_overhaul_mobile.packaging.deploy",
         description="Deploy a final payload over an explicit USB or wireless ADB route",
     )
     parser.add_argument("--final-manifest", required=True, type=Path)

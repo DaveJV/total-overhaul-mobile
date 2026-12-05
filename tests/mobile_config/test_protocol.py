@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from mobile_config.protocol import (
+from total_overhaul_mobile.mobile_config.protocol import (
     PerformanceProtocol,
     frame_budget_ms,
     render_protocol_markdown,

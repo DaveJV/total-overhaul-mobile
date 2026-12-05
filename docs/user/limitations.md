@@ -9,13 +9,13 @@ This page separates what was actually observed from what is supported only by co
 | Full overhaul on Galaxy S24 Ultra, Andiweli OpenMW 0.51.0-20, GL4ES | Reference result, user report | Startup about 2 minutes, smooth afterward |
 | Payload 54.110 GiB, 192,806 files, 1,241 layer directories, 679 content entries | Reference result | Assembly results kept outside the repository |
 | Transfer integrity of the reference payload | Partial only | Full SHA-256 readback was cancelled; do not describe the reference transfer as hash-verified |
-| Atlas override `tx_imperial_atlas1_n.dds`, 2012x16384 BC1 | Produced outside the repository with pinned texconv `may2026`; the reviewed base contains no code that reproduces it | Output SHA-256 `33e7d424...a1d5`; encoder SHA-256 `dcfdec10...eef06` |
+| Atlas override `tx_imperial_atlas1_n.dds`, 2012x16384 BC1 | Reproducible recipe in the repo; not run against real game data in integration tests | Pinned encoder and independent BC1 validation are implemented; reference output SHA-256 `33e7d424...a1d5`, encoder SHA-256 `dcfdec10...eef06` |
 | Device maximum texture size 16384 | Assumed, not probed | The planner records it as assumed; the device probe does not record `GL_MAX_TEXTURE_SIZE` |
-| Real ADB transfer code against a device | Not exercised | The reviewed base has no real ADB backend; the alpha backend is specified, with acceptance tests against a fake ADB fixture. No device transfer through it is recorded |
+| Real ADB transfer code against a device | Not exercised on a device | The real backend exists and the USB/wireless parity suite passes against the fake ADB fixture; no device transfer through it is recorded |
 | USB transport performance | Untested at runtime | The reference transfer route is not recorded in repository evidence |
-| Wireless resume across a reconnect with a new `ip:port` | Untested on a device; the alpha requires identity-keyed journals | The reviewed base keyed journals by adb serial, which breaks wireless resume; the acceptance target is identity-keyed resume under the fake ADB parity suite |
+| Wireless resume across a reconnect with a new `ip:port` | Untested on a device; covered synthetically | Journals are keyed by device identity, and the fake ADB suite covers reconnect with a new address |
 | Other devices, other engine builds, water and view tuning, broad quest/Lua/audio coverage | Untested | No evidence |
-| A single build entry point | Reviewed alpha interface | The reviewed base had only a CLI stub; integration supplies the entry point |
+| A single build entry point | Implemented and installed | `tom build`, `tom stage`, `tom deploy`, `tom verify`, `tom clean`; the package is namespaced and does not shadow PyPI `packaging` |
 
 The reference payload is 54.110 GiB. The design planning range was 40 to 50 GiB if measured fidelity and savings justified it. The reference result is above that range; the hard limit remains measured free space minus the reserve, and the build must not claim to have met the 40 to 50 GiB planning target when it has not.
 
@@ -42,9 +42,9 @@ It means one user-reported run on one device with one profile. It does not estab
 
 ## Atlas limits and evidence gap
 
-The source atlas is 2048x16691, not 2048x16384. An earlier validation document listed 2048x16384, so its comparison was against a resized or truncated decode. The alpha validation must decode the full 16691 rows of the source independently of the encoder.
+The source atlas is 2048x16691, not 2048x16384. An earlier validation document listed 2048x16384, so its comparison was against a resized or truncated decode. The integrated validator decodes the full source and output independently of the encoder.
 
-The reference output was prepared outside the repository with texconv `may2026`. The reviewed alpha requires an in-repo pinned-encoder runner that reproduces the output from the user's own source and the user's own copy of texconv. Until that runner and its independent validation are integrated, do not describe the repository as reproducing the reference atlas.
+The reference output was originally prepared outside the repository with texconv `may2026`. The integrated pipeline now contains a pinned-encoder runner, refuses any other encoder SHA-256, and validates the result with an independent pure-Python BC1 decoder. It has been exercised with synthetic fixtures only; it has not been run against the real game assets or the reference device.
 
 Reference values:
 
@@ -100,7 +100,7 @@ Use this split exactly:
 - If a read-only device smoke is later performed, name the exact build, route, and probes (`discover`, `select`, `identity`, free space, toolbox). Do not describe a read-only probe as a transfer.
 - "The reference payload transfer is partially verified; the full SHA-256 readback was cancelled. It is not fully hash-verified."
 - "One user-reported reference run exists on a Galaxy S24 Ultra with Andiweli OpenMW 0.51.0-20 and GL4ES. Other devices, other engine builds, and broad gameplay coverage are unverified."
-- "The oversized atlas was produced outside the repository with a pinned encoder; the alpha requires the in-repo runner and independent validation."
+- "The oversized atlas is encoded by the in-repo pinned runner with independent BC1 validation. The integration tests used synthetic fixtures, not the reference game assets or the device."
 
 Whether a read-only device smoke is required before tagging is an owner decision. The default is recommended, not required. If it is skipped, the release notes must state the gap.
 

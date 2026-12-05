@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from textures.strip import StripError, analyze_top_mip_strip, strip_top_mips
+from total_overhaul_mobile.textures.strip import StripError, analyze_top_mip_strip, strip_top_mips
 
 from dds_fixture import build_dds, payload_size
 

@@ -13,7 +13,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from inventory.config import ConfigError, iter_config_entries
+from total_overhaul_mobile.inventory.config import ConfigError, iter_config_entries
 
 from .settings import SettingKey, SPEC_BY_KEY, SettingsError, check_no_pc_leak
 

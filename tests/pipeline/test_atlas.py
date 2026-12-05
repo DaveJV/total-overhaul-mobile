@@ -19,7 +19,7 @@ from total_overhaul_mobile.pipeline.atlas import (
     verify_encoder,
 )
 from total_overhaul_mobile.pipeline.util import sha256_file
-from textures.batch import OutputOverride
+from total_overhaul_mobile.textures.batch import OutputOverride
 
 
 def stub_runner(command, cwd):

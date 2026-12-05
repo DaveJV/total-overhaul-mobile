@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from inventory.analyze import analyze, build_rows, _select_effective
-from inventory.config import parse_openmw_cfg
-from inventory.model import validate_row
+from total_overhaul_mobile.inventory.analyze import analyze, build_rows, _select_effective
+from total_overhaul_mobile.inventory.config import parse_openmw_cfg
+from total_overhaul_mobile.inventory.model import validate_row
 
 from bsa_fixture import write_bsa
 from test_dds import build_dds
@@ -119,7 +119,7 @@ class EndToEndInventoryTests(unittest.TestCase):
         self.assertFalse([row for row in result.rows if row.decision == "unresolved"])
 
     def test_manifest_rows_validate_and_files_exist(self) -> None:
-        from inventory.analyze import write_outputs
+        from total_overhaul_mobile.inventory.analyze import write_outputs
 
         result = analyze(self.config_dir, results_dir=self.root / "results", hash_content=False)
         written = write_outputs(result, self.root / "results")
@@ -148,9 +148,9 @@ class EndToEndInventoryTests(unittest.TestCase):
 
 class SelectionTests(unittest.TestCase):
     def test_later_layer_wins_and_same_layer_keeps_first(self) -> None:
-        from inventory.analyze import Entry
-        from inventory.lookup import normalize_lookup_key, target_fold_key
-        from inventory.model import SourceLayer, stable_id
+        from total_overhaul_mobile.inventory.analyze import Entry
+        from total_overhaul_mobile.inventory.lookup import normalize_lookup_key, target_fold_key
+        from total_overhaul_mobile.inventory.model import SourceLayer, stable_id
 
         layers = [SourceLayer.create(0, "directory", "a"), SourceLayer.create(1, "directory", "b")]
 

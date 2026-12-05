@@ -24,8 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from textures.headers import DdsError, TextureMeta, read_texture_meta
-from textures.strip import analyze_top_mip_strip
+from total_overhaul_mobile.textures.headers import DdsError, TextureMeta, read_texture_meta
+from total_overhaul_mobile.textures.strip import analyze_top_mip_strip
 
 from .util import atomic_write_json, now_iso, sha256_file
 

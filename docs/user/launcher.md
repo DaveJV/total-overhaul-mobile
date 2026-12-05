@@ -18,13 +18,13 @@ The order of the `mod-NNNN` directories is the load order. Do not sort, rename, 
 For the reference profile with package `com.ast.openmw`, the exact game folder is:
 
 ```text
-/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/data
+/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW
 ```
 
 The base game is then at:
 
 ```text
-/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/data/Data Files
+/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/Data Files
 ```
 
 The launcher's game check also expects `Morrowind.ini` in the game root. That file is outside the data-directory layout, so confirm it is present rather than assuming the payload contains it. If it is missing, copy it from your own Morrowind installation.
@@ -49,7 +49,7 @@ The related reference paths are:
 
 | Purpose | Reference path |
 |---|---|
-| Game folder selected in the launcher | `/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/data` |
+| Game folder selected in the launcher | `/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW` |
 | User config override directory | `/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/config` |
 | User files root | `/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW` |
 | Engine `vfs-mw` data directory | `/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/resources/vfs-mw` |

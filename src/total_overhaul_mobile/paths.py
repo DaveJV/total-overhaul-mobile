@@ -1,4 +1,4 @@
-"""Target-path safety checks.
+"""One shared target-path policy for inventory, textures, assembly and transport.
 
 Target paths are POSIX-relative names under the OpenMW data root.  The source
 profile is authored on Windows, so raw spellings may contain backslashes and
@@ -13,17 +13,22 @@ Rules (fail closed):
 * each segment at most 255 UTF-8 bytes, the whole path at most 4096 bytes;
 * segments must be creatable by the Windows staging host, so reserved device
   names and names ending in a space or dot are rejected;
-* the final component may not be a directory-only name (already covered by
-  the segment rules).
+* the absolute remote path (target root plus relative) stays within 4096 bytes;
+* the host path stays within ``MAX_PATH`` unless Windows long paths are enabled.
+
+``check`` reports a verdict and never raises, so planning can accumulate rows.
+``validate_target_path`` and ``resolve_under`` raise at write time.
 """
 
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 MAX_SEGMENT_BYTES = 255
 MAX_PATH_BYTES = 4096
+MAX_HOST_PATH_CHARS = 259
 _WINDOWS_RESERVED = {
     "CON",
     "PRN",
@@ -83,6 +88,98 @@ def validate_target_path(path: str) -> str:
 def target_key(path: str) -> str:
     """Separator-normalized exact key.  No case or Unicode folding."""
     return validate_target_path(path)
+
+
+def long_paths_enabled() -> bool:
+    """Best-effort probe of the Windows long-path policy."""
+    if os.name != "nt":
+        return True
+    try:
+        import winreg  # type: ignore[import-not-found]
+
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\FileSystem",
+        ) as key:
+            value, _ = winreg.QueryValueEx(key, "LongPathsEnabled")
+        return int(value) == 1
+    except (ImportError, OSError, ValueError, TypeError):
+        return False
+
+
+@dataclass(frozen=True)
+class PathVerdict:
+    """Outcome of one path check; planning reports, writing raises."""
+
+    ok: bool
+    relative: str | None = None
+    code: str | None = None
+    detail: str = ""
+    remote_path: str | None = None
+    host_path: str | None = None
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "ok": self.ok,
+            "relative": self.relative,
+            "code": self.code,
+            "detail": self.detail,
+            "remote_path": self.remote_path,
+            "host_path": self.host_path,
+        }
+
+
+def check(
+    relative: str,
+    *,
+    host_root: str | Path | None = None,
+    target_root: str | None = None,
+    max_host_path: int = MAX_HOST_PATH_CHARS,
+) -> PathVerdict:
+    """Validate one relative target path and report instead of raising."""
+    try:
+        normalized = validate_target_path(relative)
+    except UnsafePath as exc:
+        return PathVerdict(False, None, "unsafe_relative_path", str(exc))
+    remote: str | None = None
+    if target_root is not None:
+        root = str(target_root).rstrip("/")
+        if not root.startswith("/"):
+            return PathVerdict(
+                False,
+                normalized,
+                "target_root_not_absolute",
+                f"target root is not absolute POSIX: {target_root!r}",
+            )
+        remote = f"{root}/{normalized}"
+        if len(remote.encode("utf-8", "surrogatepass")) > MAX_PATH_BYTES:
+            return PathVerdict(
+                False,
+                normalized,
+                "remote_path_too_long",
+                f"absolute remote path exceeds {MAX_PATH_BYTES} UTF-8 bytes",
+                remote_path=remote,
+            )
+    host: str | None = None
+    if host_root is not None:
+        candidate = Path(host_root) / Path(*normalized.split("/"))
+        host = str(candidate)
+        if not long_paths_enabled() and len(host) + 1 > max_host_path:
+            return PathVerdict(
+                False,
+                normalized,
+                "host_path_too_long",
+                f"host path exceeds {max_host_path} characters and long paths "
+                "are not enabled",
+                remote_path=remote,
+                host_path=host,
+            )
+    return PathVerdict(
+        True,
+        normalized,
+        remote_path=remote,
+        host_path=host,
+    )
 
 
 def resolve_under(root: str | Path, relative: str) -> Path:

@@ -4,8 +4,8 @@ import json
 import unittest
 from pathlib import Path
 
-from inventory.model import REQUIRED_FIELDS, SCHEMA_VERSION
-from inventory.model import AssetRow, SourceLayer, stable_id, validate_row
+from total_overhaul_mobile.inventory.model import REQUIRED_FIELDS, SCHEMA_VERSION
+from total_overhaul_mobile.inventory.model import AssetRow, SourceLayer, stable_id, validate_row
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "schemas" / "manifest-v1.1.schema.json"
 

@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .model import PlanEntry
-from .safepaths import validate_target_path
+from ..paths import validate_target_path
 
 FS_SENSITIVE = "case_sensitive"
 FS_INSENSITIVE = "case_insensitive"

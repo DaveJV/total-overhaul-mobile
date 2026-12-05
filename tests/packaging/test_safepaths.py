@@ -3,9 +3,11 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from packaging.safepaths import (
+from total_overhaul_mobile.paths import (
     UnsafePath,
+    check,
     resolve_under,
     validate_target_path,
 )
@@ -73,6 +75,33 @@ class SafePathTests(unittest.TestCase):
             self.assertEqual(resolve_under(root, "a/b.dds"), root / "a" / "b.dds")
             with self.assertRaises(UnsafePath):
                 resolve_under(root, "../escape.dds")
+
+    def test_check_reports_segment_and_remote_boundaries(self) -> None:
+        self.assertTrue(check("a" * 255).ok)
+        verdict = check("a" * 256)
+        self.assertFalse(verdict.ok)
+        self.assertEqual(verdict.code, "unsafe_relative_path")
+
+        within = check("a", target_root="/" + "x" * 4093)
+        self.assertTrue(within.ok, within)
+        self.assertEqual(len(within.remote_path or ""), 4096)
+        over = check("a", target_root="/" + "x" * 4095)
+        self.assertFalse(over.ok)
+        self.assertEqual(over.code, "remote_path_too_long")
+
+    def test_check_reports_host_max_path_boundary(self) -> None:
+        with mock.patch(
+            "total_overhaul_mobile.paths.long_paths_enabled", return_value=False
+        ):
+            self.assertTrue(check("a" * 250, host_root="C:/x").ok)
+            verdict = check("a" * 200 + "/" + "b" * 60, host_root="C:/x")
+            self.assertFalse(verdict.ok)
+            self.assertEqual(verdict.code, "host_path_too_long")
+
+    def test_check_never_raises_for_a_bad_path(self) -> None:
+        for value in ("../a", "CON", "a\x00b", ""):
+            with self.subTest(value=value):
+                self.assertFalse(check(value).ok)
 
 
 if __name__ == "__main__":

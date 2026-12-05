@@ -4,9 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mobile_config.content import _find_case_variants, build_content_plan
-from mobile_config.paths import build_layout
-from mobile_config.profile import SourceProfile
+from total_overhaul_mobile.mobile_config.content import _find_case_variants, build_content_plan
+from total_overhaul_mobile.mobile_config.paths import build_layout
+from total_overhaul_mobile.mobile_config.profile import SourceProfile
 
 from mc_fixtures import TARGET_ROOT
 

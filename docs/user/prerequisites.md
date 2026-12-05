@@ -18,7 +18,7 @@ The measured reference source profile is a PC OpenMW 0.52 RC2 profile, with 116.
 ## Host requirements
 
 - Windows 10 or 11, 64-bit.
-- Python 3.13.x, the version tested on the reference host. The reviewed alpha pins the project's `requires-python` to the tested version. Do not assume that an older interpreter is supported.
+- Python 3.13.x, the version tested on the reference host. The project metadata requires `>=3.13,<3.14`. Do not assume that an older or newer interpreter is supported.
 - Enough local disk for the source tree plus staging. The reference source mod tree is 121.74 GiB and the reference final payload is 54.110 GiB. The build performs its own local free-space check against the configured budget and reserve before writing.
 - An output and staging location outside the repository. Generated inventories, stage directories, logs, and manifests must not be committed.
 
@@ -91,7 +91,7 @@ You can build and use manual transfer without adb. See [manual transfer](manual-
 
 ## Phone storage
 
-The reference payload is 54.110 GiB. The hard deployment limit is freshly measured free space minus the configured reserve. The default reserve is 10 GiB.
+The reference payload is 54.110 GiB. The hard deployment limit is freshly measured free space minus the configured reserve. The deploy reserve defaults to 1 GiB; the build reserve is separate and defaults to 10 GiB.
 
 - Measure free space immediately before deployment. Do not reuse an old measurement.
 - The phone used for the reference result had approximately 77 GiB free at measurement time.

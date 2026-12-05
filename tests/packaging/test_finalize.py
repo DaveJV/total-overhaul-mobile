@@ -6,13 +6,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from packaging.finalize import (
+from total_overhaul_mobile.packaging.finalize import (
     AssemblyRefused,
     assemble_local,
     build_assembly_plan,
 )
-from packaging.model import Blocker, PlanEntry, StagingPlan
-from packaging.texture_batch import load_batch
+from total_overhaul_mobile.packaging.model import Blocker, PlanEntry, StagingPlan
+from total_overhaul_mobile.packaging.texture_batch import load_batch
 
 
 def digest(data: bytes) -> str:
@@ -96,7 +96,7 @@ class FinalizeTests(unittest.TestCase):
         source_tex = write_file(tmp, "src/Textures/a.dds", b"T" * 20)
         source_mesh = write_file(tmp, "src/Meshes/b.nif", b"M" * 30)
         staging = tmp / "staging"
-        staged = write_file(staging, "mod-0000/Textures/a.dds", b"t" * 20)
+        staged = write_file(staging, "mod-0000/Textures/a.dds", b"T" * 20)
         texture_entry = plan_entry(
             asset_id="tex",
             relative="Textures/a.dds",
@@ -221,6 +221,60 @@ class FinalizeTests(unittest.TestCase):
             (payload / "unexpected.txt").write_text("x", encoding="utf-8")
             with self.assertRaises(AssemblyRefused):
                 assemble_local(assembly, payload, tmp / "results", apply=True)
+
+    def test_resume_recopies_a_same_size_plan_item_with_new_content(self) -> None:
+        import dataclasses
+
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            assembly = self._build(tmp)
+            payload = tmp / "payload"
+            results = tmp / "results"
+            assemble_local(assembly, payload, results, apply=True)
+            target = payload / "mod-0000" / "Meshes" / "b.nif"
+            self.assertEqual(target.read_bytes(), b"M" * 30)
+
+            replacement = tmp / "replacement.nif"
+            replacement.write_bytes(b"Z" * 30)
+            changed = dataclasses.replace(
+                next(
+                    item
+                    for item in assembly.files
+                    if item.target_relative == "mod-0000/Meshes/b.nif"
+                ),
+                source_path=str(replacement),
+                sha256=self._sha(replacement),
+            )
+            changed_assembly = dataclasses.replace(
+                assembly,
+                files=[
+                    changed
+                    if item.target_relative == "mod-0000/Meshes/b.nif"
+                    else item
+                    for item in assembly.files
+                ],
+            )
+            summary = assemble_local(changed_assembly, payload, results, apply=True)
+            self.assertEqual(target.read_bytes(), b"Z" * 30)
+            self.assertGreaterEqual(summary["new_files_copied"], 1)
+
+    def test_extra_payload_file_fails_assembly(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            assembly = self._build(tmp)
+            payload = tmp / "payload"
+            results = tmp / "results"
+            assemble_local(assembly, payload, results, apply=True)
+            (payload / "stale-extra.bin").write_bytes(b"x")
+            with self.assertRaises(AssemblyRefused) as caught:
+                assemble_local(assembly, payload, results, apply=True)
+            self.assertIn("payload_listing_mismatch", str(caught.exception))
+
+    @staticmethod
+    def _sha(path: Path) -> str:
+        import hashlib
+
+        return hashlib.sha256(path.read_bytes()).hexdigest()
 
     def test_texture_path_mismatch_blocks(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from textures.headers import DDS_DX10_HEADER_BYTES, DDS_HEADER_BYTES, read_texture_meta
+from total_overhaul_mobile.textures.headers import DDS_DX10_HEADER_BYTES, DDS_HEADER_BYTES, read_texture_meta
 
 from dds_fixture import build_dds
 

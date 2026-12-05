@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mobile_config.settings import parse_settings_text
-from mobile_config.validate import (
+from total_overhaul_mobile.mobile_config.settings import parse_settings_text
+from total_overhaul_mobile.mobile_config.validate import (
     parse_openmw_text,
     scan_manifest,
     validate_openmw,

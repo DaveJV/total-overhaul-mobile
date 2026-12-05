@@ -774,6 +774,21 @@ def analyze(
             case_variants += 1
             case_variant_bytes += loser_bytes
 
+    # Shared target-path policy: report unsafe source-relative names early.
+    # Inventory does not write target files, so it warns instead of blocking.
+    from ..paths import check
+
+    unsafe_paths: list[tuple[str, str | None]] = []
+    for entry in entries:
+        verdict = check(entry.relative_path)
+        if not verdict.ok:
+            unsafe_paths.append((entry.relative_path, verdict.code))
+    if unsafe_paths:
+        warnings.append(
+            f"{len(unsafe_paths)} source-relative paths fail the shared target "
+            "path policy; staging will report them"
+        )
+
     # Exact-path collisions are counted independently: the same relative path
     # supplied by more than one layer would overwrite when flattened.
     target_counts = collections.Counter(entry.target for entry in entries)

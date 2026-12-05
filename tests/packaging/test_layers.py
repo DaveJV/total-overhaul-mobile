@@ -4,9 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from packaging.budget import BudgetPolicy
-from packaging.gates import TargetFilesystem
-from packaging.plan import PlanRequest, build_plan
+from total_overhaul_mobile.packaging.budget import BudgetPolicy
+from total_overhaul_mobile.packaging.gates import TargetFilesystem
+from total_overhaul_mobile.packaging.plan import PlanRequest, build_plan
 
 from pkg_fixtures import (
     TARGET_ROOT,
@@ -20,7 +20,7 @@ from pkg_fixtures import (
     write_target_fs,
 )
 
-from packaging.gates import CompatibilityClearance
+from total_overhaul_mobile.packaging.gates import CompatibilityClearance
 
 
 class NestedLayerTests(unittest.TestCase):

@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from textures.planner import build_plan, write_outputs
-from textures.semantics import SemanticConfig
+from total_overhaul_mobile.textures.planner import build_plan, write_outputs
+from total_overhaul_mobile.textures.semantics import SemanticConfig
 
 from dds_fixture import write_dds
 

@@ -1,9 +1,9 @@
 """Total Overhaul Mobile command package.
 
-The repository is mid-migration: existing workstream modules still live at the
-``src`` top level.  This package owns the root CLI and the resumable build
-pipeline; the stage/key helpers here are intentionally dependency-free so the
-integrator can move them into the shared ``core`` namespace later.
+Every build module lives under this namespace.  The root CLI and the resumable
+pipeline are in :mod:`total_overhaul_mobile.cli` and
+:mod:`total_overhaul_mobile.pipeline`; the shared path policy is
+:mod:`total_overhaul_mobile.paths`.
 """
 
 __version__ = "0.1.0a1"

@@ -14,9 +14,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from packaging.adb import AdbRunner
-from packaging.devices import DeviceIdentity, DeviceRow, parse_devices
-from packaging.transferplan import AuxiliaryFile, TransferEntry, build_transfer_plan
+from total_overhaul_mobile.packaging.adb import AdbRunner
+from total_overhaul_mobile.packaging.devices import DeviceIdentity, DeviceRow, parse_devices
+from total_overhaul_mobile.packaging.transferplan import AuxiliaryFile, TransferEntry, build_transfer_plan
 
 FAKE_ADB = Path(__file__).with_name("fake_adb") / "adb.py"
 GAME_ROOT = "/storage/emulated/0/OpenMW"

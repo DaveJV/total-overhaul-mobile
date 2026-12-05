@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from packaging.hashing import sha256_file
-from packaging.texture_batch import load_batch, load_batch_summary
+from total_overhaul_mobile.packaging.hashing import sha256_file
+from total_overhaul_mobile.packaging.texture_batch import load_batch, load_batch_summary
 
 
 def base_row(asset_id: str, decision: str, *, staging: str | None, target: str | None):

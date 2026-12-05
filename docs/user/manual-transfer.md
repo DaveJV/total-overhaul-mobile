@@ -9,7 +9,7 @@ Manual transfer is a supported workflow, not a fallback with fewer build feature
 1. Complete a build-only run as described in [build](build.md).
 2. Read the generated manual-install instructions JSON. It names the exact source bundle, target paths, game folder, and launcher command line for your build.
 3. Keep the build directory intact until the copy is checked. Do not move or rename the manifest.
-4. Confirm the phone has enough free space for the payload plus your reserve. The reference payload is 54.110 GiB and the default reserve is 10 GiB.
+4. Confirm the phone has enough free space for the payload plus your own reserve. The reference payload is 54.110 GiB.
 5. Do not copy PC saves, PC engine resources, navmesh cache, or the PC shader chain.
 
 ## Copy the bundle
@@ -21,10 +21,10 @@ The target game folder is the folder you select in the launcher. It contains the
 The reference default for the Andiweli package `com.ast.openmw` is:
 
 ```text
-/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/data
+/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW
 ```
 
-That is the game folder for the reference profile. Your build's instructions JSON and deploy report are authoritative if you use a different target root or package.
+That is the game folder for the reference profile: it directly contains `Data Files` and the `mod-NNNN` layers. Your build's instructions JSON and deploy report are authoritative if you use a different target root or package.
 
 Copy the generated config bundle to the paths named in the instructions JSON. For a user config override, the reference locations are:
 

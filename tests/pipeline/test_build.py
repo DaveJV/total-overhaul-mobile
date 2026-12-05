@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from pipeline_fixtures import make_fixture, write_config, write_oversized_fixture
 
@@ -60,6 +62,25 @@ class BuildTests(unittest.TestCase):
         ):
             self.assertIn(stage, result.stages)
             self.assertFalse(result.stages[stage]["resumed"])
+
+    def test_build_only_works_without_adb_or_a_serial(self) -> None:
+        config_path = write_config(
+            self.root / "adbless.toml",
+            self.fixture,
+            staging=self.root / "out-adbless",
+        )
+        with mock.patch.dict(
+            os.environ,
+            {"PATH": "", "ANDROID_SERIAL": "must-be-ignored"},
+            clear=False,
+        ):
+            result = run_build(load_config(config_path))
+        self.assertEqual(result.files, 5)
+        self.assertTrue(result.payload_digest)
+        manual = json.loads(
+            (result.bundle_dir / "manual-transfer.json").read_text(encoding="utf-8")
+        )
+        self.assertFalse(manual["transfer"]["performed"])
 
     def test_two_clean_builds_have_the_same_payload_digest(self) -> None:
         first = run_build(self.config)

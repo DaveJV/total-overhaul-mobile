@@ -25,7 +25,7 @@ from typing import Any, Iterable
 
 from .hashing import CHUNK_SIZE, sha256_file
 from .model import PlanEntry, StagingPlan
-from .safepaths import UnsafePath, resolve_under, validate_target_path
+from ..paths import UnsafePath, resolve_under, validate_target_path
 from .texture_batch import (
     SKIP_ENGINE,
     STAGED_DECISIONS,
@@ -124,6 +124,32 @@ class AssemblyPlan:
     def assembly_ready(self) -> bool:
         return not self.blockers
 
+    def plan_digest(self) -> str:
+        """Stable digest of the exact assembly plan, including source identity."""
+        rows = [
+            {
+                "target_relative": item.target_relative,
+                "source_path": item.source_path,
+                "source_kind": item.source_kind,
+                "link_mode": item.link_mode,
+                "bytes": item.bytes,
+                "sha256": item.sha256,
+                "decision": item.decision,
+                "asset_id": item.asset_id,
+                "override": item.override,
+                "resampling": item.resampling,
+            }
+            for item in sorted(self.files, key=lambda entry: entry.target_relative)
+        ]
+        payload = {
+            "files": rows,
+            "empty_dirs": sorted(self.empty_dirs),
+        }
+        text = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
     def add_blocker(self, code: str, detail: str, samples: object = ()) -> None:
         self.blockers.append(
             {
@@ -146,6 +172,7 @@ class AssemblyPlan:
             "extra_files": self.extra_files,
             "files": len(self.files),
             "empty_dirs": len(self.empty_dirs),
+            "plan_digest": self.plan_digest(),
             "batch_sha256": self.batch_sha256,
             "budget_bytes": self.budget_bytes,
             "free_bytes": self.free_bytes,
@@ -507,7 +534,7 @@ def build_assembly_plan(
                 source_kind="extra",
                 link_mode="copy",
                 bytes=source.stat().st_size,
-                sha256=None,
+                sha256=sha256_file(source),
                 decision="copy_extra",
             )
         )
@@ -780,6 +807,14 @@ def assemble_local(
             )
 
     state = _load_state(state_path)
+    plan_digest = assembly.plan_digest()
+    if state.get("plan_digest") != plan_digest:
+        # A resume record from another plan (or from before plan digesting)
+        # is never trusted.  Existing planned destinations are replaced
+        # atomically below; unexpected extras are caught by the exact final
+        # listing.
+        state["entries"] = {}
+    state["plan_digest"] = plan_digest
     state["payload_root"] = str(root)
     state["updated_at"] = _now()
     root_device = os.stat(root).st_dev
@@ -793,7 +828,13 @@ def assemble_local(
         destination = resolve_under(root, item.target_relative)
         record = state["entries"].get(item.target_relative)
         if record and record.get("completed") and destination.is_file():
-            if destination.stat().st_size == item.bytes:
+            if (
+                item.sha256
+                and record.get("sha256") == item.sha256.lower()
+                and record.get("asset_id") == item.asset_id
+                and record.get("bytes") == item.bytes
+                and destination.stat().st_size == item.bytes
+            ):
                 skipped += 1
                 continue
         if destination.exists():
@@ -801,9 +842,8 @@ def assemble_local(
                 raise AssemblyRefused(
                     f"{item.target_relative}: destination is not a regular file"
                 )
-            raise AssemblyRefused(
-                f"{item.target_relative}: destination exists without completed state"
-            )
+            # No matching completed record: replace the planned file.  A
+            # non-empty root without any state was already refused above.
         destination.parent.mkdir(parents=True, exist_ok=True)
         actual_mode = item.link_mode
         if item.link_mode == "hardlink":
@@ -818,7 +858,7 @@ def assemble_local(
                     )
                 linked += 1
                 bytes_linked += item.bytes
-                computed = item.sha256
+                computed = item.sha256 or sha256_file(destination)
             except OSError:
                 actual_mode = "copy"
         if actual_mode == "copy":
@@ -831,7 +871,7 @@ def assemble_local(
             "completed": True,
             "link_mode": actual_mode,
             "bytes": item.bytes,
-            "sha256": computed,
+            "sha256": computed.lower() if computed else None,
             "source_path": item.source_path,
             "source_kind": item.source_kind,
             "decision": item.decision,
@@ -872,11 +912,38 @@ def assemble_local(
             raise AssemblyRefused(
                 f"final verification: size mismatch {item.target_relative}"
             )
-        if item.link_mode == "hardlink" and os.stat(item.source_path).st_dev == root_device:
+        if (
+            state["entries"].get(item.target_relative, {}).get("link_mode")
+            == "hardlink"
+            and os.stat(item.source_path).st_dev == root_device
+        ):
             if not os.path.samefile(item.source_path, destination):
                 raise AssemblyRefused(
                     f"final verification: hardlink broken {item.target_relative}"
                 )
+
+    planned = {item.target_relative: item.bytes for item in assembly.files}
+    actual: dict[str, int] = {}
+    for path in root.rglob("*"):
+        if path.is_symlink():
+            raise AssemblyRefused(
+                f"final verification: payload contains a symlink: {path}"
+            )
+        if path.is_file():
+            actual[path.relative_to(root).as_posix()] = path.stat().st_size
+    missing = sorted(set(planned) - set(actual))
+    extra = sorted(set(actual) - set(planned))
+    mismatched = sorted(
+        relative
+        for relative in set(planned) & set(actual)
+        if planned[relative] != actual[relative]
+    )
+    if missing or extra or mismatched:
+        raise AssemblyRefused(
+            "payload_listing_mismatch: "
+            f"{len(missing)} missing, {len(extra)} extra, "
+            f"{len(mismatched)} size mismatch"
+        )
 
     summary = {
         "applied": True,
@@ -928,7 +995,7 @@ def main(argv: list[str] | None = None) -> int:
     from .texture_batch import load_batch, load_batch_summary
 
     parser = argparse.ArgumentParser(
-        prog="python -m packaging.finalize",
+        prog="python -m total_overhaul_mobile.packaging.finalize",
         description="Validate or assemble the final local payload",
     )
     parser.add_argument("--plan", required=True, type=Path)

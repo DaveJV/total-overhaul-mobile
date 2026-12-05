@@ -20,7 +20,7 @@ import struct
 from dataclasses import dataclass
 from pathlib import Path
 
-from inventory.dds import DXGI_FORMATS, DXT_FOURCC, DdsError
+from total_overhaul_mobile.inventory.dds import DXGI_FORMATS, DXT_FOURCC, DdsError
 
 from .headers import DDS_DX10_HEADER_BYTES, DDS_HEADER_BYTES, HEADER_SIZE, read_texture_meta
 from .sizing import chain_bytes, mip_dimensions, surface_bytes

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mobile_config.cli import main
+from total_overhaul_mobile.mobile_config.cli import main
 
 from mc_fixtures import TARGET_ROOT
 
