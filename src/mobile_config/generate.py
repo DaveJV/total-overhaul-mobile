@@ -81,6 +81,7 @@ class GenerateOptions:
     libgl_shrink: str = ""
     app_files_dir: str = ""
     user_config_dir: str = ""
+    user_files_dir: str = ""
 
     def validate(self) -> None:
         try:
@@ -135,6 +136,11 @@ class GenerateOptions:
                 validate_target_root(self.user_config_dir)
             except TargetPathError as exc:
                 raise PlanError(f"user_config_dir: {exc}") from exc
+        if self.user_files_dir:
+            try:
+                validate_target_root(self.user_files_dir)
+            except TargetPathError as exc:
+                raise PlanError(f"user_files_dir: {exc}") from exc
 
 
 @dataclass
@@ -516,6 +522,10 @@ def _corrections(profile: SourceProfile) -> list[str]:
         "lines. This plan and the inventory use 3.",
         "The engine log loads 680 content files while the profile declares 679; "
         "the extra file is the engine-injected builtin.omwscripts.",
+        "OpenMW 0.51's launcher adds <user storage>/resources/vfs-mw as a "
+        "data= line; the user override repeats it before Data Files so "
+        "replace=data does not drop the engine fallback scripts. Engine "
+        "setDataDirs still inserts <resources>/vfs automatically.",
     ]
     if profile.data_local:
         corrections.append(
@@ -582,6 +592,7 @@ def build_plan(
         package=options.package,
         app_files_dir=options.app_files_dir,
         user_config_dir=options.user_config_dir,
+        user_files_dir=options.user_files_dir,
     )
     preset: Preset = PRESETS[options.preset]
     preset_resolution = resolve_preset(
@@ -684,6 +695,7 @@ def build_plan(
         expected_replace=override.replace,
         launcher_data_dirs=override.preserved_launcher_data,
         launcher_content=override.preserved_launcher_content,
+        engine_data_dirs=override.engine_data,
     )
     validation.checks.extend(override_report.checks)
     validation.require(

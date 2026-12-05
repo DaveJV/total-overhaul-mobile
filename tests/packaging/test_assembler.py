@@ -251,15 +251,22 @@ class AssemblerTests(unittest.TestCase):
                     max_path_length=10,
                 )
 
-    def test_transport_and_assembler_never_create_links(self) -> None:
+    def test_transport_and_staging_assembler_never_create_links(self) -> None:
         source_root = Path(__file__).resolve().parents[2] / "src" / "packaging"
+        # The local finalizer intentionally hardlinks immutable verified textures;
+        # the transfer path and mutable staging assembler never create links.
         text = "\n".join(
             path.read_text(encoding="utf-8")
             for path in source_root.glob("*.py")
+            if path.name != "finalize.py"
         )
         self.assertNotIn("os.link(", text)
         self.assertNotIn("os.symlink(", text)
         self.assertNotIn("subprocess", text)
+        finalizer = (source_root / "finalize.py").read_text(encoding="utf-8")
+        self.assertIn("os.link(", finalizer)
+        self.assertNotIn("os.symlink(", finalizer)
+        self.assertNotIn("subprocess", finalizer)
 
 
 if __name__ == "__main__":

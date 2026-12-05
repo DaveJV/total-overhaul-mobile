@@ -17,10 +17,22 @@ import json
 import sys
 from pathlib import Path
 
-from .generate import GenerateOptions, PlanError, build_plan, write_outputs
+from .generate import (
+    GenerateOptions,
+    PlanError,
+    _find_git_root,
+    _write_atomic,
+    build_plan,
+    write_outputs,
+)
+from .override import build_explicit_override
 from .profile import ProfileError, SourceProfile
 from .settings import SettingsError, parse_settings_text
-from .validate import parse_openmw_text
+from .validate import (
+    parse_openmw_text,
+    validate_override,
+    validate_override_against_plan,
+)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -68,6 +80,11 @@ def _parser() -> argparse.ArgumentParser:
         default="",
         help="external user config dir passed to OpenMW with --config",
     )
+    generate.add_argument(
+        "--user-files-dir",
+        default="",
+        help="public OpenMW user-data root (default derived from package)",
+    )
     generate.add_argument("--device-serial", default="EXPLICIT_ADB_SERIAL")
     generate.add_argument("--package", default="com.ast.openmw")
     generate.add_argument(
@@ -78,9 +95,46 @@ def _parser() -> argparse.ArgumentParser:
     generate.add_argument("--dry-run", action="store_true", help="validate without writing")
     generate.add_argument("--json", action="store_true", help="print the plan summary as JSON")
 
+    explicit = sub.add_parser(
+        "explicit-override",
+        help="build a replace= override for an explicit on-device test root",
+    )
+    explicit.add_argument("--target-root", required=True, help="absolute POSIX game root")
+    explicit.add_argument(
+        "--layer",
+        action="append",
+        default=[],
+        required=True,
+        help="target-relative data directory, in load order (repeatable)",
+    )
+    explicit.add_argument(
+        "--content",
+        action="append",
+        default=[],
+        required=True,
+        help="content entry, in load order (repeatable)",
+    )
+    explicit.add_argument("--fallback-archive", action="append", default=[])
+    explicit.add_argument("--groundcover", action="append", default=[])
+    explicit.add_argument("--encoding", default="win1252")
+    explicit.add_argument("--package", default="com.ast.openmw")
+    explicit.add_argument("--app-files-dir", default="")
+    explicit.add_argument("--user-files-dir", default="")
+    explicit.add_argument("--user-config-dir", default="")
+    explicit.add_argument("--out", type=Path, required=True)
+    explicit.add_argument("--json", action="store_true")
+
     validate = sub.add_parser("validate", help="verify a generated bundle on disk")
     validate.add_argument("--dir", type=Path, required=True)
     validate.add_argument("--json", action="store_true")
+
+    validate_override = sub.add_parser(
+        "validate-override",
+        help="verify an override file against a config-plan mapping",
+    )
+    validate_override.add_argument("--plan", type=Path, required=True)
+    validate_override.add_argument("--override", type=Path)
+    validate_override.add_argument("--json", action="store_true")
     return parser
 
 
@@ -109,6 +163,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
             libgl_shrink=args.libgl_shrink,
             app_files_dir=args.app_files_dir,
             user_config_dir=args.user_config_dir,
+            user_files_dir=args.user_files_dir,
         )
         bundle = build_plan(
             profile,
@@ -146,6 +201,159 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         print(f"budget: {bundle.plan['budget']['planning_status']} / "
               f"{bundle.plan['budget']['hard_cap_status']}")
     return 1 if bundle.validation.errors else 0
+
+
+def _cmd_explicit_override(args: argparse.Namespace) -> int:
+    try:
+        plan = build_explicit_override(
+            args.target_root,
+            args.layer,
+            content=args.content,
+            fallback_archives=args.fallback_archive,
+            groundcover=args.groundcover,
+            encoding=args.encoding,
+            package=args.package,
+            app_files_dir=args.app_files_dir,
+            user_config_dir=args.user_config_dir,
+            user_files_dir=args.user_files_dir,
+        )
+    except (ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    report = validate_override(
+        text=plan.text,
+        expected_data_dirs=plan.data_dirs,
+        expected_fallback=plan.fallback_archives,
+        expected_content=plan.content,
+        expected_groundcover=plan.groundcover,
+        expected_encoding=args.encoding,
+        expected_replace=plan.replace,
+        launcher_data_dirs=plan.preserved_launcher_data,
+        launcher_content=plan.preserved_launcher_content,
+        engine_data_dirs=plan.engine_data,
+    )
+    errors = list(plan.errors) + list(report.errors)
+    warnings = list(plan.warnings) + list(report.warnings)
+
+    out_dir = args.out
+    repository = _find_git_root(out_dir)
+    if repository is not None:
+        print(
+            f"error: refusing to write generated config inside a Git repository: "
+            f"{out_dir} (repository root {repository})",
+            file=sys.stderr,
+        )
+        return 2
+    out_dir.mkdir(parents=True, exist_ok=True)
+    override_path = out_dir / "openmw.cfg"
+    _write_atomic(override_path, plan.text)
+    install_path = f"{plan.config_dir}/openmw.cfg"
+    document = {
+        "schema": "mobile-config-explicit-override-v1",
+        "target_root": args.target_root,
+        "layers": list(args.layer),
+        "commandline_preference": "commandLine",
+        "commandline_value": plan.commandline,
+        "config_dir": plan.config_dir,
+        "install_path": install_path,
+        "replace": list(plan.replace),
+        "replace_config": False,
+        "data_dirs": list(plan.data_dirs),
+        "content": list(plan.content),
+        "groundcover": list(plan.groundcover),
+        "fallback_archives": list(plan.fallback_archives),
+        "engine_data_dirs": list(plan.engine_data),
+        "preserved_launcher_data": list(plan.preserved_launcher_data),
+        "preserved_launcher_content": list(plan.preserved_launcher_content),
+        "runtime_verified": False,
+        "device_write_required": True,
+        "validation": report.to_dict(),
+        "warnings": warnings,
+        "errors": errors,
+    }
+    _write_atomic(
+        out_dir / "override-plan.json",
+        json.dumps(document, indent=2, ensure_ascii=False) + "\n",
+    )
+    instructions = (
+        "# On-device test override\n\n"
+        f"Target root: `{args.target_root}`\n\n"
+        "## Install (manual, on the phone)\n\n"
+        f"1. Create `{plan.config_dir}` if it does not exist.\n"
+        f"2. Copy this folder's `openmw.cfg` to `{install_path}`.\n"
+        "3. Do not replace the launcher's own user config; this is a separate\n"
+        "   higher-priority config directory.\n\n"
+        "## Launcher setting\n\n"
+        "Open the launcher settings and set **Command line** to:\n\n"
+        f"```\n{plan.commandline}\n```\n\n"
+        "The launcher only forwards the preference when it contains `--`.\n\n"
+        "## Verify in `openmw.log`\n\n"
+        "- `Loading config file: ...` shows the override directory.\n"
+        "- `Adding data directory` shows the vfs-mw, base and mod layers in order.\n"
+        "- `Loading content file` ends with the declared content and the launcher scripts.\n\n"
+        "This file is an override candidate. It has not been applied to a device\n"
+        "and no runtime result is claimed.\n"
+    )
+    _write_atomic(out_dir / "README.md", instructions)
+
+    summary = {
+        "out_dir": str(out_dir),
+        "override": str(override_path),
+        "install_path": install_path,
+        "commandline": plan.commandline,
+        "layers": len(args.layer),
+        "data_dirs": len(plan.data_dirs),
+        "content": len(plan.content),
+        "errors": errors,
+        "warnings": warnings,
+    }
+    if args.json:
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+    else:
+        print(f"wrote override candidate: {override_path}")
+        print(f"install as: {install_path}")
+        print(f"launcher commandLine: {plan.commandline}")
+        print(f"layers: {len(args.layer)}  data dirs: {len(plan.data_dirs)}  content: {len(plan.content)}")
+        for error in errors:
+            print(f"  error: {error}")
+    return 1 if errors else 0
+
+
+def _cmd_validate_override(args: argparse.Namespace) -> int:
+    plan_path = args.plan
+    override_path = args.override or (plan_path.parent / "openmw-user-override.cfg")
+    if not plan_path.is_file():
+        print(f"error: missing plan: {plan_path}", file=sys.stderr)
+        return 2
+    if not override_path.is_file():
+        print(f"error: missing override: {override_path}", file=sys.stderr)
+        return 2
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        text = override_path.read_text(encoding="utf-8")
+        report = validate_override_against_plan(plan, text)
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    result = {
+        "plan": str(plan_path),
+        "override": str(override_path),
+        "status": "pass" if not report.errors else "fail",
+        "errors": report.errors,
+        "warnings": report.warnings,
+        "checks": [check.to_dict() for check in report.checks],
+    }
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        print(f"{result['status']}: {override_path}")
+        for error in report.errors:
+            print(f"  - {error}")
+        for warning in report.warnings:
+            print(f"  warning: {warning}")
+    return 0 if not report.errors else 1
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -217,8 +425,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "generate":
         return _cmd_generate(args)
+    if args.command == "explicit-override":
+        return _cmd_explicit_override(args)
     if args.command == "validate":
         return _cmd_validate(args)
+    if args.command == "validate-override":
+        return _cmd_validate_override(args)
     parser.print_help()
     return 2
 

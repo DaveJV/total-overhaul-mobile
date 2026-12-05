@@ -169,6 +169,54 @@ class ManifestDataset:
                 result[primary] = aliases
         return result
 
+    def layer_roots(self) -> tuple[dict[int, str], list[str]]:
+        """Derive one source data directory per manifest layer index.
+
+        A loose row's ``source_path`` is ``<data_dir>/<relative_path>``.  Nested
+        configured data directories are legitimate, so the layer root cannot be
+        inferred from a longest path prefix; stripping the authored relative path
+        recovers the exact registered directory that produced the row.
+
+        If a synthetic or legacy manifest assigns one layer index to several
+        source directories, that layer is removed from the result and reported;
+        callers then fall back to their per-row mapping.  Real inventory output
+        uses one registered directory per layer.
+        """
+        roots: dict[int, str] = {}
+        conflicts: dict[int, set[str]] = {}
+        for record in self.records:
+            if record.is_member:
+                continue
+            relative = record.relative_path.replace("\\", "/")
+            source = record.source_path.replace("\\", "/")
+            suffix = "/" + relative
+            if source.lower().endswith(suffix.lower()):
+                root = source[: -len(suffix)]
+            else:
+                # Synthetic or older manifests may not preserve the suffix
+                # relation.  Do not guess a nested parent: use the immediate
+                # source directory and let the mapping lookup reject it if it is
+                # not a configured data directory.
+                root = source.rsplit("/", 1)[0] if "/" in source else source
+            existing = roots.get(record.layer_index)
+            if existing is None:
+                roots[record.layer_index] = root
+            elif os.path.normcase(os.path.normpath(existing)) != os.path.normcase(
+                os.path.normpath(root)
+            ):
+                conflicts.setdefault(record.layer_index, set()).update(
+                    {existing, root}
+                )
+        issues: list[str] = []
+        for layer_index, values in sorted(conflicts.items()):
+            roots.pop(layer_index, None)
+            rendered = ", ".join(repr(value) for value in sorted(values)[:4])
+            issues.append(
+                f"layer {layer_index} spans more than one source directory "
+                f"({rendered}); using per-row mapping for that layer"
+            )
+        return roots, issues
+
 
 def load_manifest(path: str | Path) -> ManifestDataset:
     source = Path(path)

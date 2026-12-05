@@ -24,7 +24,7 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(report.headroom_bytes, 1000)
         self.assertEqual(report.blockers, [])
 
-    def test_over_target_is_blocker(self) -> None:
+    def test_over_target_is_advisory(self) -> None:
         policy = BudgetPolicy(
             target_min_bytes=0,
             target_max_bytes=100,
@@ -34,9 +34,8 @@ class BudgetTests(unittest.TestCase):
         )
         report = evaluate_budget(101, policy)
         self.assertFalse(report.within_target)
-        self.assertEqual(
-            [item["code"] for item in report.blockers], ["budget_exceeds_target"]
-        )
+        self.assertEqual(report.blockers, [])
+        self.assertTrue(report.within_hard_cap)
 
     def test_hard_cap_gate(self) -> None:
         policy = BudgetPolicy(

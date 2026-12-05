@@ -13,7 +13,10 @@ from mobile_config.generate import (
 )
 from mobile_config.profile import GIB
 from mobile_config.settings import parse_settings_text
-from mobile_config.validate import parse_openmw_text
+from mobile_config.validate import (
+    parse_openmw_text,
+    validate_override_against_plan,
+)
 
 from mc_fixtures import TARGET_ROOT, make_profile
 
@@ -56,6 +59,27 @@ class PlanBuildTests(unittest.TestCase):
                 f"{TARGET_ROOT}/mod-0001",
             ],
         )
+
+    def test_override_matches_plan_mapping_and_content(self) -> None:
+        bundle = build_plan(self.synthetic.profile, options())
+        report = validate_override_against_plan(bundle.plan, bundle.override.text)
+        self.assertEqual(report.errors, [])
+        self.assertIn(
+            "override_engine_data_preserved",
+            {check.name for check in report.checks},
+        )
+        # The mapping, not the override block, drives the expected data order.
+        mappings = [
+            item["target_path"] for item in bundle.plan["target"]["layout"]["mappings"]
+        ]
+        parsed = parse_openmw_text(bundle.override.text)
+        self.assertEqual(parsed["data_dirs"][1 : 1 + len(mappings)], mappings)
+
+    def test_plan_validation_rejects_a_removed_mapping_line(self) -> None:
+        bundle = build_plan(self.synthetic.profile, options())
+        text = bundle.override.text.replace(f'data="{TARGET_ROOT}/mod-0001"\n', "")
+        report = validate_override_against_plan(bundle.plan, text)
+        self.assertTrue(report.errors)
 
     def test_engine_owned_dirs_are_excluded(self) -> None:
         bundle = build_plan(self.synthetic.profile, options())

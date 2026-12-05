@@ -111,7 +111,7 @@ class LayoutLoaderTests(unittest.TestCase):
                 "mod-0000",
             )
 
-    def test_nested_source_dirs_are_rejected(self) -> None:
+    def test_nested_source_dirs_are_allowed_and_distinct(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             tmp = Path(temp)
             parent = tmp / "mods"
@@ -121,8 +121,18 @@ class LayoutLoaderTests(unittest.TestCase):
                 mappings=default_mappings([parent, child]),
             )
             layout = pull_layout(path)
+            self.assertEqual(layout.errors, [])
             self.assertTrue(
-                any("overlap" in error for error in layout.errors), layout.errors
+                any("nested" in warning for warning in layout.warnings),
+                layout.warnings,
+            )
+            self.assertEqual(
+                layout.mapping_for_source_root(str(parent)).target_relative,
+                "Data Files",
+            )
+            self.assertEqual(
+                layout.mapping_for_source_root(str(child)).target_relative,
+                "mod-0000",
             )
 
     def test_target_path_must_match_root_and_relative(self) -> None:
@@ -391,7 +401,10 @@ class LayoutPlanTests(unittest.TestCase):
                 request(tmp, manifest=manifest, order=order, layout=layout)
             )
             codes = [blocker.code for blocker in plan.blockers]
-            self.assertIn("builtin_script_transfer_forbidden", codes)
+            self.assertNotIn("builtin_script_transfer_forbidden", codes)
+            self.assertTrue(
+                any("builtin script" in warning for warning in plan.warnings)
+            )
             paths = {entry.target_path for entry in plan.entries}
             self.assertNotIn("Data Files/builtin.omwscripts", paths)
             self.assertNotIn("Data Files/Textures/engine.dds", paths)

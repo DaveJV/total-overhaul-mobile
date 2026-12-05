@@ -7,11 +7,15 @@ resamples pixels and never writes source assets; only the explicit results and
 staging directories named by the caller are written.
 """
 
+from .batch import BatchWorker, LayerLayout, OutputOverride
 from .planner import PlanResult, PlanRow, build_plan, write_outputs
 from .semantics import SemanticConfig, classify_semantic
 from .strip import StripPlan, analyze_top_mip_strip, strip_top_mips
 
 __all__ = [
+    "BatchWorker",
+    "LayerLayout",
+    "OutputOverride",
     "PlanResult",
     "PlanRow",
     "SemanticConfig",

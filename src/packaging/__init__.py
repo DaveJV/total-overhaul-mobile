@@ -20,8 +20,12 @@ Policy fixed by ``docs/design.md`` and the packaging brief:
 * the budget target is 40-50 GiB and the hard cap is measured free space minus
   a 10 GiB reserve;
 * transfer is restricted to the exact configured game root and is mock-only;
-* mutable outputs are independent copies, never source hardlinks, and staging
-  must live outside the repository.
+* mutable staging outputs are independent copies, never source hardlinks; the
+  local finalizer may hardlink immutable, verified staged textures instead of
+  duplicating the texture tier, and reports that mode in its final manifest;
+* local assembly is not deployment clearance; compatibility and device blockers
+  remain separate;
+* staging must live outside the repository.
 """
 
 __version__ = "0.1.0"

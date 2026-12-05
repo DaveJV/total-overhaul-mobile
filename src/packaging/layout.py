@@ -352,17 +352,26 @@ class TargetLayout:
             self.base_game_source = games[0].source_path
             self.base_game_target = games[0].target_path
 
-        # Nested source data dirs make "which layer owns this file" ambiguous.
+        # Nested source data directories are legitimate: the engine registers
+        # each directory as a separate VFS layer, so an options/addon directory
+        # may live inside a parent mod directory.  Layer ownership comes from
+        # the manifest layer index and its derived source root, never from a
+        # longest-prefix guess across nested directories.  Only an exact
+        # duplicate source directory is ambiguous and rejected.
+        nested = 0
         for index, first in enumerate(self.mappings):
             for second in self.mappings[index + 1 :]:
                 if is_within(first.source_path, second.source_path) or is_within(
                     second.source_path, first.source_path
                 ):
-                    self.errors.append(
-                        "source data directories overlap and cannot be mapped "
-                        f"unambiguously: {first.source_path!r} and "
-                        f"{second.source_path!r}"
-                    )
+                    nested += 1
+        if nested:
+            self.warnings.append(
+                f"{nested} mapped source data director"
+                f"{'y is' if nested == 1 else 'ies are'} nested inside another; "
+                "layer ownership is resolved from the manifest layer index, not "
+                "from path length"
+            )
 
         # No mapping may point into the PC engine install or its resources.
         for mapping in self.mappings:
@@ -392,7 +401,12 @@ class TargetLayout:
 
     # -- queries ----------------------------------------------------------
     def mapping_for_source(self, source_path: str) -> LayerMapping:
-        """Return the single layer whose source directory contains ``source_path``."""
+        """Return the single layer whose source directory contains ``source_path``.
+
+        This is a fallback for callers without a manifest layer index (for
+        example an archive container).  When nested directories exist it picks
+        the longest matching source prefix.
+        """
         matches = [
             mapping
             for mapping in self.mappings
@@ -411,6 +425,21 @@ class TargetLayout:
                 f"{source_path!r}"
             )
         return matches[0]
+
+    def mapping_for_source_root(self, source_root: str) -> LayerMapping:
+        """Return the layer whose configured source directory is ``source_root``.
+
+        The manifest layer root is derived from a row's source path minus its
+        relative path, so it identifies the exact registered data directory even
+        when that directory is nested inside another one.
+        """
+        key = _norm(source_root)
+        for mapping in self.mappings:
+            if _norm(mapping.source_path) == key:
+                return mapping
+        raise LayoutError(
+            f"source data directory is not mapped: {source_root!r}"
+        )
 
     def target_relative_for(self, source_path: str, engine_relative: str) -> str:
         mapping = self.mapping_for_source(source_path)

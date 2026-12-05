@@ -8,7 +8,9 @@ from mobile_config.override import (
     LAUNCHER_CONTENT_FILES,
     LAUNCHER_DATA_COMPONENTS,
     REPLACE_KEYS,
+    build_explicit_override,
     build_override,
+    default_user_files_dir,
 )
 from mobile_config.paths import build_layout
 from mobile_config.profile import SourceProfile
@@ -129,6 +131,122 @@ class OverrideCandidateTests(unittest.TestCase):
         combined = " ".join(override.data_dirs + override.content).lower()
         self.assertNotIn("/saves", combined)
         self.assertNotIn(".ess", combined)
+
+
+class ExplicitOverrideTests(unittest.TestCase):
+    def _build(self, **overrides):
+        values = dict(
+            target_root=TARGET_ROOT,
+            layers=["Data Files", "mod-0000", "mod-0001"],
+            content=["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"],
+            fallback_archives=["Morrowind.bsa", "Tribunal.bsa"],
+            package="com.ast.openmw",
+        )
+        values.update(overrides)
+        return build_explicit_override(**values)
+
+    def test_exact_layer_order_and_launcher_layer(self) -> None:
+        override = self._build()
+        self.assertEqual(override.errors, [])
+        user_files = default_user_files_dir("com.ast.openmw")
+        self.assertEqual(
+            override.data_dirs,
+            [
+                f"{user_files}/resources/vfs-mw",
+                f"{TARGET_ROOT}/Data Files",
+                f"{TARGET_ROOT}/mod-0000",
+                f"{TARGET_ROOT}/mod-0001",
+                "/data/user/0/com.ast.openmw/files/handheld",
+                "/data/user/0/com.ast.openmw/files/launcher-settings",
+                "/data/user/0/com.ast.openmw/files/cheats",
+            ],
+        )
+        self.assertEqual(override.engine_data, [f"{user_files}/resources/vfs-mw"])
+        self.assertEqual(override.replace, list(REPLACE_KEYS))
+        self.assertEqual(
+            override.content,
+            [
+                "Morrowind.esm",
+                "Tribunal.esm",
+                "Bloodmoon.esm",
+                "handheld.omwscripts",
+                "launcher-settings.omwscripts",
+                "cheats.omwscripts",
+            ],
+        )
+        self.assertEqual(
+            override.commandline,
+            '--config "/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/config"',
+        )
+
+    def test_explicit_override_parses_and_validates(self) -> None:
+        override = self._build()
+        parsed = parse_openmw_text(override.text)
+        self.assertIsNone(parsed["error"])
+        self.assertEqual(parsed["data_dirs"], override.data_dirs)
+        self.assertEqual(parsed["content"], override.content)
+        report = validate_override(
+            text=override.text,
+            expected_data_dirs=override.data_dirs,
+            expected_fallback=override.fallback_archives,
+            expected_content=override.content,
+            expected_groundcover=override.groundcover,
+            expected_encoding="win1252",
+            expected_replace=override.replace,
+            launcher_data_dirs=override.preserved_launcher_data,
+            launcher_content=override.preserved_launcher_content,
+            engine_data_dirs=override.engine_data,
+        )
+        self.assertEqual(report.errors, [])
+
+    def test_explicit_override_keeps_existing_script_position(self) -> None:
+        override = self._build(
+            content=[
+                "Morrowind.esm",
+                "launcher-settings.omwscripts",
+                "handheld.omwscripts",
+            ]
+        )
+        self.assertEqual(
+            override.content,
+            [
+                "Morrowind.esm",
+                "launcher-settings.omwscripts",
+                "handheld.omwscripts",
+                "cheats.omwscripts",
+            ],
+        )
+        self.assertEqual(
+            override.preserved_launcher_content,
+            [
+                "handheld.omwscripts",
+                "launcher-settings.omwscripts",
+                "cheats.omwscripts",
+            ],
+        )
+
+    def test_explicit_override_requires_base_game(self) -> None:
+        override = self._build(layers=["mod-0000"])
+        self.assertTrue(any("Data Files" in error for error in override.errors))
+
+    def test_explicit_override_rejects_unsafe_or_duplicate_layers(self) -> None:
+        override = self._build(
+            layers=["Data Files", "mod-0000", "../mod-0001", "mod-0000"]
+        )
+        self.assertTrue(any("traversal" in error for error in override.errors))
+        self.assertTrue(any("more than once" in error for error in override.errors))
+
+    def test_explicit_override_rejects_duplicate_content(self) -> None:
+        override = self._build(
+            content=["Morrowind.esm", "Morrowind.esm"]
+        )
+        self.assertTrue(any("repeats" in error for error in override.errors))
+
+    def test_explicit_override_has_no_pc_paths(self) -> None:
+        override = self._build()
+        combined = " ".join(override.data_dirs + override.content)
+        self.assertNotIn("C:\\", combined)
+        self.assertNotIn("/saves", combined.lower())
 
 
 if __name__ == "__main__":
