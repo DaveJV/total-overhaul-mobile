@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from .headers import TextureMeta
 
-DEFAULT_TIERS = (1024, 2048)
+DEFAULT_TIERS = (1024,)
 
 
 def _round_half_up(value: float) -> int:
