@@ -9,36 +9,35 @@ encoder or input change cannot reuse stale outputs.
 
 from __future__ import annotations
 
-import importlib
 import json
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
-from inventory.analyze import analyze, write_outputs as write_inventory_outputs
-from mobile_config.generate import (
+from total_overhaul_mobile.inventory.analyze import analyze, write_outputs as write_inventory_outputs
+from total_overhaul_mobile.mobile_config.generate import (
     GenerateOptions,
     PlanError,
     build_plan as build_mobile_plan,
     write_outputs as write_mobile_outputs,
 )
-from mobile_config.profile import ProfileError, SourceProfile
-from packaging.budget import GIB, BudgetPolicy
-from packaging.finalize import (
+from total_overhaul_mobile.mobile_config.profile import ProfileError, SourceProfile
+from total_overhaul_mobile.packaging.budget import GIB, BudgetPolicy
+from total_overhaul_mobile.packaging.finalize import (
     AssemblyRefused,
     assemble_local,
     build_assembly_plan,
     snapshot_batch,
 )
-from packaging.gates import CompatibilityClearance, TargetFilesystem
-from packaging.plan import PlanRequest, build_plan as build_packaging_plan
-from packaging.report import write_outputs as write_packaging_outputs
-from packaging.texture_batch import load_batch, load_batch_summary
-from textures.batch import BatchWorker, LayerLayout, OutputOverride
-from textures.planner import build_plan as build_texture_plan
-from textures.planner import write_outputs as write_texture_outputs
-from textures.semantics import DEFAULT_CONFIG
+from total_overhaul_mobile.packaging.gates import CompatibilityClearance, TargetFilesystem
+from total_overhaul_mobile.packaging.plan import PlanRequest, build_plan as build_packaging_plan
+from total_overhaul_mobile.packaging.report import write_outputs as write_packaging_outputs
+from total_overhaul_mobile.packaging.texture_batch import load_batch, load_batch_summary
+from total_overhaul_mobile.textures.batch import BatchWorker, LayerLayout, OutputOverride
+from total_overhaul_mobile.textures.planner import build_plan as build_texture_plan
+from total_overhaul_mobile.textures.planner import write_outputs as write_texture_outputs
+from total_overhaul_mobile.textures.semantics import DEFAULT_CONFIG
 
 from .atlas import (
     MAX_TEXTURE_SIZE,
@@ -853,21 +852,10 @@ def run_build(
     if src_root is not None:
         roots.append(Path(src_root))
     else:
+        # One namespace owns every module the pipeline calls.  Hashing this
+        # root covers inventory, textures, mobile-config, packaging and the
+        # pipeline itself, so a code change invalidates downstream stages.
         roots.append(Path(__file__).resolve().parents[1])
-        for module_name in (
-            "inventory",
-            "textures",
-            "packaging",
-            "mobile_config",
-            "compatibility",
-        ):
-            try:
-                module = importlib.import_module(module_name)
-            except ImportError:
-                continue
-            location = getattr(module, "__file__", None)
-            if location:
-                roots.append(Path(location).resolve().parent)
     engine = StageEngine(out_root, src_roots=roots, resume=resume)
     result = BuildResult(out_root=out_root)
     warnings: list[str] = []

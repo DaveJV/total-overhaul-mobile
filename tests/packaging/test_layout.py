@@ -5,15 +5,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from packaging.budget import BudgetPolicy
-from packaging.gates import CompatibilityClearance, TargetFilesystem
-from packaging.layout import (
+from total_overhaul_mobile.packaging.budget import BudgetPolicy
+from total_overhaul_mobile.packaging.gates import CompatibilityClearance, TargetFilesystem
+from total_overhaul_mobile.packaging.layout import (
     LayoutError,
     TargetLayout,
     is_engine_resource_source,
     is_pc_builtin_script,
 )
-from packaging.plan import PlanRequest, build_plan
+from total_overhaul_mobile.packaging.plan import PlanRequest, build_plan
 
 from pkg_fixtures import (
     TARGET_ROOT,

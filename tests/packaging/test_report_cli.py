@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from packaging.cli import main
-from packaging.model import Blocker, PlanEntry, StagingPlan
-from packaging.report import render_report, write_outputs
+from total_overhaul_mobile.packaging.cli import main
+from total_overhaul_mobile.packaging.model import Blocker, PlanEntry, StagingPlan
+from total_overhaul_mobile.packaging.report import render_report, write_outputs
 
 from pkg_fixtures import (
     container_row,

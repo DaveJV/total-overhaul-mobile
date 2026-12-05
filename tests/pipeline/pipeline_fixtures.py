@@ -134,8 +134,12 @@ def write_config(
     target_root: str = TARGET_ROOT,
     atlas_policy: str = "pinned-required",
     texture_tier: int = 1024,
+    transport: str | None = None,
 ) -> Path:
     staging = staging or fixture["staging"]
+    deploy = ""
+    if transport is not None:
+        deploy = f'\n[deploy]\ntransport = "{transport}"\n'
     text = f"""
 [source]
 config = "{fixture['config'].as_posix()}"
@@ -155,7 +159,7 @@ compatibility = "{fixture['compatibility'].as_posix()}"
 
 [output]
 staging = "{staging.as_posix()}"
-""".lstrip()
+{deploy}""".lstrip()
     return write_file(path, text)
 
 

@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from packaging.accounting import account_sizes
-from packaging.model import PlanEntry
+from total_overhaul_mobile.packaging.accounting import account_sizes
+from total_overhaul_mobile.packaging.model import PlanEntry
 
 
 def entry(

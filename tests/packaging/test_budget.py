@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from packaging.budget import BudgetPolicy, evaluate_budget, staging_space_blockers
+from total_overhaul_mobile.packaging.budget import BudgetPolicy, evaluate_budget, staging_space_blockers
 
 GIB = 1024**3
 

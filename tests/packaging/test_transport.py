@@ -15,9 +15,9 @@ from transfer_fixtures import (
     write_payload,
 )
 
-from packaging.adb import AdbRunner, host_argv_length
-from packaging.devices import select
-from packaging.transport import (
+from total_overhaul_mobile.packaging.adb import AdbRunner, host_argv_length
+from total_overhaul_mobile.packaging.devices import select
+from total_overhaul_mobile.packaging.transport import (
     Capabilities,
     Transport,
     TransferRefused,
@@ -116,7 +116,7 @@ class TransportTests(unittest.TestCase):
         }
         temp, root, device, payload = build(files)
         self.addCleanup(temp.cleanup)
-        from packaging.adb import ArgvBudget
+        from total_overhaul_mobile.packaging.adb import ArgvBudget
 
         budget = ArgvBudget(host_chars=1_000, device_bytes=4_096)
         transport = self._transport(device, budget=budget)

@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from inventory.model import AssetRow, SourceLayer, stable_id
+from total_overhaul_mobile.inventory.model import AssetRow, SourceLayer, stable_id
 
 
 def sha256_bytes(data: bytes) -> str:

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import unittest
 
-from inventory.kinds import classify_extension, split_extension
-from inventory.lookup import (
+from total_overhaul_mobile.inventory.kinds import classify_extension, split_extension
+from total_overhaul_mobile.inventory.lookup import (
     ascii_lower_char,
     normalize_lookup_key,
     target_fold_key,

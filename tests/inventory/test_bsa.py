@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from inventory.bsa import BsaError, index_members, read_bsa
-from inventory.lookup import normalize_lookup_key
+from total_overhaul_mobile.inventory.bsa import BsaError, index_members, read_bsa
+from total_overhaul_mobile.inventory.lookup import normalize_lookup_key
 
 from bsa_fixture import write_bsa
 

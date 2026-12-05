@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from inventory.model import (
+from total_overhaul_mobile.inventory.model import (
     SCHEMA_VERSION,
     AssetRow,
     SourceLayer,

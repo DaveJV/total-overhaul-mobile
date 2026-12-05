@@ -4,13 +4,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from packaging.budget import BudgetPolicy
-from packaging.gates import TargetFilesystem
-from packaging.manifest import load_manifest
-from packaging.omissions import AuthorizationBook
-from packaging.order import OrderSpec
-from packaging.plan import PlanRequest, build_plan
-from packaging.shadows import project_shadow_omissions
+from total_overhaul_mobile.packaging.budget import BudgetPolicy
+from total_overhaul_mobile.packaging.gates import TargetFilesystem
+from total_overhaul_mobile.packaging.manifest import load_manifest
+from total_overhaul_mobile.packaging.omissions import AuthorizationBook
+from total_overhaul_mobile.packaging.order import OrderSpec
+from total_overhaul_mobile.packaging.plan import PlanRequest, build_plan
+from total_overhaul_mobile.packaging.shadows import project_shadow_omissions
 
 from pkg_fixtures import (
     complete_authorization,
@@ -267,7 +267,7 @@ class PlanIntegrationTests(unittest.TestCase):
             compat = write_compat(
                 tmp / "compat.json", names=["Morrowind.esm"]
             )
-            from packaging.gates import CompatibilityClearance
+            from total_overhaul_mobile.packaging.gates import CompatibilityClearance
 
             request = PlanRequest(
                 manifest_path=manifest,

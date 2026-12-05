@@ -1,7 +1,7 @@
 """Packaging CLI: dry-run plan only, plus an explicit deployment refusal.
 
 The root CLI is integration-owned, so this module is runnable directly:
-``python -m packaging plan ...``.
+``python -m total_overhaul_mobile.packaging plan ...``.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from .report import write_outputs
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="python -m packaging",
+        prog="python -m total_overhaul_mobile.packaging",
         description="Total Overhaul Mobile packaging (dry run only)",
     )
     parser.add_argument("--version", action="version", version="0.1.0")

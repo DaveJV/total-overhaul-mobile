@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from total_overhaul_mobile.mobile_config.override import default_owned_config_dir
+from total_overhaul_mobile.paths import posix_paths_overlap
 from total_overhaul_mobile.pipeline.config import ConfigError, load_config
 
 
@@ -140,6 +142,23 @@ atlas_policy = "whatever"
         )
         with self.assertRaises(ConfigError):
             load_config(path)
+
+
+class ExampleConfigLayoutTests(unittest.TestCase):
+    def test_checked_in_layout_is_a_scoped_target_with_a_sibling_config(self) -> None:
+        import tomllib
+
+        example = Path(__file__).resolve().parents[2] / "config.example.toml"
+        document = tomllib.loads(example.read_text(encoding="utf-8"))
+        target = document["layout"]["target_root"]
+        config = default_owned_config_dir(target)
+        self.assertEqual(target, "/storage/emulated/0/TOM/OpenMW")
+        self.assertEqual(config, "/storage/emulated/0/TOM/OpenMW-config")
+        self.assertFalse(posix_paths_overlap(target, config))
+        self.assertNotEqual(
+            target,
+            "/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW",
+        )
 
 
 if __name__ == "__main__":

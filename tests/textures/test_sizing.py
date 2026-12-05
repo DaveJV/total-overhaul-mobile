@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import unittest
 
-from textures.headers import DDS_HEADER_BYTES
-from textures.sizing import (
+from total_overhaul_mobile.textures.headers import DDS_HEADER_BYTES
+from total_overhaul_mobile.textures.sizing import (
     chain_bytes,
     full_mip_count,
     project_dimensions,

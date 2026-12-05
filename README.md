@@ -6,7 +6,7 @@ This documentation targets the v0.1.0-alpha release specification in [docs/relea
 
 ## Status
 
-This branch documents the reviewed v0.1.0-alpha interface. The single `tom` entry point, the shared stage and transport contracts, and the commands described here are the reviewed target interface; they are implemented during integration, not at the reviewed base commit. Until integration lands, treat command examples as provisional: the exact global-option placement and selector flags are fixed during integration. This repository does not claim that a public release or tag exists.
+This branch is the integrated v0.1.0-alpha interface. The single `tom` entry point, the shared stage and transport contracts, and the commands described here are implemented on this branch. This repository does not claim that a public release or tag exists.
 
 The only end-to-end reference result is the user-reported run described in [limitations](docs/user/limitations.md). No device has been transferred through the new ADB backend during development. The alpha backend's acceptance tests use a fake ADB fixture unless a separate read-only device smoke is recorded.
 
@@ -31,13 +31,13 @@ The only end-to-end reference result is the user-reported run described in [limi
 ## Requirements at a glance
 
 - Windows 10 or 11 host, 64-bit.
-- Python 3.13.x. The alpha pins the project to the Python version actually tested; check the installed project metadata after integration.
+- Python 3.13.x. The project metadata requires `>=3.13,<3.14`.
 - Your own legitimate Morrowind installation and a Total Overhaul profile installed by following the official overhaul instructions.
 - Free host space for the source tree plus staging. The measured reference source mod tree is 121.74 GiB, and the reference final payload is 54.110 GiB.
 - For deployment: user-supplied Android platform-tools with a version that supports `adb pair` (30.0.0 or newer). The reference host uses 37.0.3.
 - For the atlas: a user-supplied texconv `DirectXTex may2026` whose SHA-256 matches the pinned value. The tool never downloads it.
 - A device with the pinned Android build. The reference target is Andiweli OpenMW Android 0.51.0-20 on arm64-v8a with GL4ES.
-- Phone free space of at least the payload plus the configured reserve (default 10 GiB), measured immediately before deployment.
+- Phone free space of at least the payload plus the configured deploy reserve (default 1 GiB), measured immediately before deployment.
 
 Full details: [prerequisites](docs/user/prerequisites.md).
 
@@ -53,26 +53,30 @@ Full details: [prerequisites](docs/user/prerequisites.md).
 
 ## Build-only quick start
 
-Build-only needs no phone, no serial, and no ADB. The reviewed target commands are:
+Build-only needs no phone, no serial, and no ADB. Install the project into a fresh virtual environment and run:
 
 ```text
-tom --version
-tom build --config <total-overhaul-mobile.toml>
+python -m venv .venv
+.venv\Scripts\pip install .
+.venv\Scripts\tom --version
+.venv\Scripts\tom build --config <total-overhaul-mobile.toml>
 ```
 
-`tom build` writes the payload, `final-manifest.jsonl`, the generated config bundle, `resolved-config.json`, stage records, and manual-transfer instructions to the configured staging directory outside the repository. `tom stage <name>` runs one stage for diagnostics or resume. `tom clean --stale` lists and then removes non-current stage directories under the configured output root, after confirmation.
+`tom build` writes the payload, `final-manifest.jsonl`, the generated config bundle, `resolved-config.json`, stage records, and manual-transfer instructions to the configured staging directory outside the repository. `tom stage <name>` runs one stage for diagnostics or resume; the names are `inventory`, `mobile-config`, `texture-plan`, `atlas`, `textures`, `assemble`, and `bundle`. `tom clean --stale` lists and then removes non-current stage directories under the configured output root with `--yes`.
 
-These examples are provisional until integration. They do not add flags beyond the alpha review. See [build](docs/user/build.md).
+The installed package is namespaced under `total_overhaul_mobile`; it does not install or shadow the PyPI `packaging`, `inventory`, `textures`, `mobile_config` or `compatibility` packages. See [build](docs/user/build.md).
 
 ## Deploy quick start
 
 USB and wireless are equally supported by the same code path. Selection and route are explicit; the tool never guesses a device, never switches routes silently, and never handles your pairing code.
 
 ```text
-tom deploy --serial <adb-serial-or-host:port>
+tom deploy --bundle <bundle-dir>
+tom deploy --bundle <bundle-dir> --serial <adb-serial-or-host:port> --dry-run
+tom deploy --bundle <bundle-dir> --serial <adb-serial-or-host:port> --apply
 ```
 
-The exact selector flags are provisional pending integration. The deploy report prints the selected route, the scoped install directory, the verification level achieved, and a separate "runtime not verified" field. Setup and recovery: [deploy](docs/user/deploy.md).
+The first command is a local payload check and does not contact a device. `--dry-run` contacts the selected device for preflight only and writes nothing. `--apply` transfers. Add `--verification full` for the opt-in device SHA-256 readback. The deploy report prints the selected route, the scoped install directory, the verification level achieved, and a separate "runtime not verified" field. Setup and recovery: [deploy](docs/user/deploy.md).
 
 ## Source and asset policy
 

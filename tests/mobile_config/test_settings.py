@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mobile_config.settings import (
+from total_overhaul_mobile.mobile_config.settings import (
     BASELINE,
     OWNER_CONFIG,
     OWNER_LAUNCHER_DEFAULTS,

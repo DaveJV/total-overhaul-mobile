@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
-from inventory.model import validate_row
+from total_overhaul_mobile.inventory.model import validate_row
 
 
 @dataclass(frozen=True)

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-from .safepaths import UnsafePath, resolve_under, validate_target_path
+from ..paths import UnsafePath, resolve_under, validate_target_path
 
 MANIFEST_SCHEMA_HINTS = ("target_relative", "bytes")
 DEFAULT_CRITICAL_NAMES = frozenset({"openmw.cfg", "settings.cfg", "launcher.cfg"})

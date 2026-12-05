@@ -74,7 +74,7 @@ class SourceProfile:
 
     @classmethod
     def from_config(cls, config_dir: Path) -> "SourceProfile":
-        from inventory.config import load_profile
+        from total_overhaul_mobile.inventory.config import load_profile
 
         model = load_profile(config_dir)
         files = [

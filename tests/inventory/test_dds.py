@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from inventory.dds import DdsError, is_compressed, parse_dds
+from total_overhaul_mobile.inventory.dds import DdsError, is_compressed, parse_dds
 
 DDSD_CAPS = 0x1
 DDSD_HEIGHT = 0x2

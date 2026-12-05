@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from mobile_config.presets import (
+from total_overhaul_mobile.mobile_config.presets import (
     BALANCED,
     BATTERY,
     PRESETS,
@@ -11,7 +11,7 @@ from mobile_config.presets import (
     resolve_preset,
     validate_preset,
 )
-from mobile_config.settings import OWNER_LAUNCHER_SETTINGS, SPEC_BY_KEY
+from total_overhaul_mobile.mobile_config.settings import OWNER_LAUNCHER_SETTINGS, SPEC_BY_KEY
 
 
 class PresetDefinitionTests(unittest.TestCase):

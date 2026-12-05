@@ -20,18 +20,55 @@ This equality is a code and synthetic-test claim. No device has been transferred
 
 1. Complete a build-only run and keep its output directory unchanged. See [build](build.md).
 2. Install or update user-supplied platform-tools. Check `adb version`; the minimum is 30.0.0 because `adb pair` is required for wireless pairing. The reference host uses 37.0.3.
-3. Choose the target game root. The tool writes to a new scoped installation directory and claims it with `<target>/.tom-install.json`.
-4. Measure the phone's free space immediately before deployment. The hard cap is that value minus the configured reserve; the default reserve is 10 GiB.
-5. Decide whether you need the default `sizes` verification or the opt-in `full` SHA-256 readback. The exact deploy-config key for the level is supplied by the integrated `config.example.toml`; only the two levels `sizes` and `full` are part of the alpha interface.
+3. Choose the target game folder. The tool writes to a new scoped installation directory and claims it with `<target>/.tom-install.json`. The generated config is written to a separate tool-owned sibling directory, `<target>-config`, claimed with `<config>/.tom-config.json`; the launcher's own user config directory is never written.
+4. Measure the phone's free space immediately before deployment. The hard cap is that value minus the configured reserve; the deploy default is 1 GiB (`deploy.device_reserve_gib`), and you can raise it with `--reserve-gib`.
+5. Decide whether you need the default `sizes` verification or the opt-in `full` SHA-256 readback. Use `deploy.verification` in `[deploy]` or `--verification`.
 6. Close anything that writes to the same target. Do not point the deploy at your saves or at unrelated phone data.
 
-For the reviewed interface, the deploy command is:
+The deploy command is:
 
 ```text
-tom deploy --serial <adb-serial-or-host:port>
+tom deploy --bundle <bundle-dir>
+tom deploy --bundle <bundle-dir> --config <total-overhaul-mobile.toml> --serial <adb-serial-or-host:port> --dry-run
+tom deploy --bundle <bundle-dir> --config <total-overhaul-mobile.toml> --serial <adb-serial-or-host:port> --apply
 ```
 
-The `deploy` command and serial-based selection are reviewed. The exact selector flags for choosing between two routes, and the placement of global options, are provisional until integration. Do not assume a default route or a default device.
+Without `--apply` or `--dry-run`, only the local bundle is checked and no device is contacted. `--dry-run` discovers and selects the device, reads identity and free space, and performs the rest of preflight, but writes nothing. `--apply` transfers. `--verify-only` re-checks an existing journal without pushing. `--serial` is always explicit; there is no default device. `--adb` accepts the adb command tokens, defaulting to `adb`.
+
+The deploy options are:
+
+```text
+--bundle PATH             assembled bundle directory
+--config PATH             TOML configuration file
+--serial SERIAL           explicit adb serial or ip:port
+--adb COMMAND [COMMAND…]  adb command tokens (default: adb)
+--verification LEVEL      sizes (default) or full
+--reserve-gib N           device free-space reserve
+--replace-recognized      allow replacing a recognized installation after confirmation
+--game-root PATH          absolute device game root containing the scoped target
+--apply                   transfer files
+--dry-run                 device preflight only; write nothing
+--verify-only             verify an existing journal; push nothing
+--json                    machine-readable output
+```
+
+`deploy.adb`, `deploy.serial`, `deploy.transport`, `deploy.verification` and `deploy.device_reserve_gib` in `[deploy]` supply defaults. Command-line values win. A configured `deploy.transport` is enforced against the selected row: if you configured `wireless` but selected a USB serial, the deploy refuses with `transport_mismatch` before any file is written. None of these values enter a build stage key. The target itself always comes from the bundle's `manual-transfer.json`; `--game-root` only widens or narrows the safety scope and defaults to the target's parent.
+
+## Game folder and config layout
+
+The deploy uses one non-overlapping layout. The scoped game folder holds `Data Files` and the ordered `mod-NNNN` siblings, and the tool-owned config directory is a sibling of the game folder, never a child:
+
+```text
+game folder (payload target):  /storage/emulated/0/TOM/OpenMW
+tool-owned config directory:   /storage/emulated/0/TOM/OpenMW-config
+launcher user-files root:      /storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW
+```
+
+In this layout the launcher user-files root, including `resources/vfs-mw`, is read by the generated override but is never written, and the launcher's own user config directory (`.../files/OpenMW/config`) is never written. The config directory defaults to `<target_root>-config`; if you use a different target root, the generated instructions JSON and deploy report give the exact paths. The build refuses a generated config directory inside the launcher user-files root, and deployment refuses the known launcher user config location (`config_root_launcher_owned`).
+
+Planning refuses a config directory that is nested in, equal to, or a parent of the payload target (`config_target_overlap`). A pre-existing config directory is refused unless it contains this tool's `.tom-config.json` marker (`config_not_owned`). A directory with the marker for another payload or device is refused unless you pass `--replace-recognized` and confirm; changed owned files, such as a runtime-written `settings.cfg`, are also refused until you confirm replacement. On confirmation the existing config files are pulled to `<bundle>/backup/` on the host before they are overwritten.
+
+Repeated apply is safe. Identical config files are left untouched with their exact bytes. `--verify-only` re-checks the payload and the complete config marker and hashes without pushing anything.
 
 ## Authorize USB debugging
 
@@ -122,7 +159,18 @@ Rules:
 - The tool never touches saves or unrelated data.
 - A recognized replacement is explicit. It is not inferred from a matching folder name.
 
-`--replace-recognized` is part of the reviewed alpha interface. The confirmation prompt is required; do not automate around it.
+The config directory has the same ownership model with a separate marker:
+
+```text
+<config>/.tom-config.json
+```
+
+- A pre-existing non-empty config directory without the marker is refused before any target or config write.
+- A marker for another payload or device is a recognized config directory. It is refused unless you pass `--replace-recognized` and confirm.
+- Changed owned config files, including a `settings.cfg` rewritten by OpenMW, are refused unless you pass `--replace-recognized` and confirm; the existing files are backed up on the host first.
+- Identical files are not rewritten, so a repeated apply preserves their exact bytes.
+
+`--replace-recognized` is part of the reviewed alpha interface. The confirmation prompt is required; do not automate around it. The prompt is written to stderr so `--json` stays machine-readable.
 
 ## Batches, journal, and resume
 
@@ -170,7 +218,7 @@ Progress reports files and bytes, done and total, per batch. Cancellation stops 
 After all batches verify, the tool writes the marker with state `complete` using a temporary file and a rename, then emits the generated config and the exact launcher instructions. The deploy report prints:
 
 - The selected route and identity.
-- The scoped target folder.
+- The scoped target folder and the tool-owned config directory.
 - The payload digest.
 - The verification level achieved.
 - The exact game folder and command line for the launcher.
@@ -190,8 +238,10 @@ The launcher setup is in [launcher](launcher.md).
 | Free space shrank since the last run | Preflight or the periodic check blocks before the next batch. Free space or choose a new target. |
 | Deploy cancelled with Ctrl+C | Rerun the same command. The current batch is redone; verified batches are kept. |
 | Pre-existing non-empty target without a marker | Refused. Choose a new target or move the unrelated data yourself. |
+| Pre-existing non-empty config directory without `.tom-config.json` | Refused before any write. Choose a new target (and therefore a new sibling config directory) or move the unrelated data yourself. |
+| Config directory contains changed or runtime-written files | Refused unless you pass `--replace-recognized` and confirm. The existing files are pulled to the bundle's `backup/` directory first. |
 | Recognized installation with a different payload | Refused unless you pass `--replace-recognized` and confirm. |
-| New build with a new payload digest | The old journal and marker do not match. Deploy the new build to a new scoped target or use the explicit recognized-replacement path. |
+| New build with a new payload digest | The old journal and marker do not match. Deploy the new build to a new scoped target, or use the explicit recognized-replacement path for both the target and config directory. |
 | Phone identity cannot be read | Refused. Do not proceed on a guessed identity. |
 
 ## Safety boundaries

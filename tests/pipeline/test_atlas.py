@@ -4,7 +4,9 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import total_overhaul_mobile.pipeline.atlas as atlas
 from pipeline_fixtures import build_bc1
 
 from total_overhaul_mobile.pipeline.atlas import (
@@ -19,7 +21,7 @@ from total_overhaul_mobile.pipeline.atlas import (
     verify_encoder,
 )
 from total_overhaul_mobile.pipeline.util import sha256_file
-from textures.batch import OutputOverride
+from total_overhaul_mobile.textures.batch import OutputOverride
 
 
 def stub_runner(command, cwd):
@@ -210,6 +212,112 @@ class AtlasResolveTests(unittest.TestCase):
         self.assertFalse(document["validation"]["byte_identical"])
         self.assertEqual(document["transform"]["output_width"], 8)
         self.assertEqual(document["transform"]["output_height"], 16384)
+
+    def test_override_carries_consumer_decoded_pixel_evidence(self) -> None:
+        result = resolve_atlas(
+            [self.row],
+            policy="pinned-required",
+            encoder_path=self.encoder,
+            out_dir=self.root / "atlas",
+            pin=self.pin,
+            runner=stub_runner,
+            grid=8,
+        )
+        validation = result.document["validation"]
+        evidence = validation["decoded_pixel_validation"]
+        self.assertEqual(evidence["method"], "independent_bc1_normal_map_compare")
+        self.assertTrue(evidence["independent_of_encoder"])
+        self.assertTrue(evidence["source_decoded"])
+        self.assertTrue(evidence["output_decoded"])
+        self.assertEqual(evidence["samples"], 64)
+        self.assertTrue(evidence["ok"])
+        self.assertFalse(evidence["byte_identical"])
+        self.assertEqual(evidence["p95_limit_deg"], 12.0)
+        # No human visual review is invented; its absence is explicit.
+        self.assertEqual(validation["visual_review"]["performed"], False)
+        self.assertIn("no human visual review", " ".join(result.limitations))
+
+    def test_override_document_satisfies_the_assembly_evidence_gate(self) -> None:
+        from total_overhaul_mobile.packaging.texture_batch import (
+            override_evidence_problems,
+        )
+
+        result = resolve_atlas(
+            [self.row],
+            policy="pinned-required",
+            encoder_path=self.encoder,
+            out_dir=self.root / "atlas",
+            pin=self.pin,
+            runner=stub_runner,
+            grid=8,
+        )
+        document = result.document
+        self.assertEqual(
+            override_evidence_problems(
+                document["transform"], document["validation"]
+            ),
+            [],
+        )
+
+    def test_reference_identity_requires_the_full_digest(self) -> None:
+        result = resolve_atlas(
+            [self.row],
+            policy="pinned-required",
+            encoder_path=self.encoder,
+            out_dir=self.root / "atlas",
+            pin=self.pin,
+            runner=stub_runner,
+            grid=8,
+        )
+        actual = result.document["output_sha256"]
+        with mock.patch.object(atlas, "REFERENCE_OUTPUT_SHA256", actual):
+            matching = resolve_atlas(
+                [self.row],
+                policy="pinned-required",
+                encoder_path=self.encoder,
+                out_dir=self.root / "atlas-full",
+                pin=self.pin,
+                runner=stub_runner,
+                grid=8,
+            )
+        self.assertTrue(matching.document["validation"]["reference_identical"])
+
+        # A shared 8-hex prefix is not enough for the old weak comparison.
+        prefix_only = actual[:8] + ("0" if actual[8] != "0" else "1") + actual[9:]
+        self.assertNotEqual(prefix_only, actual)
+        with mock.patch.object(atlas, "REFERENCE_OUTPUT_SHA256", prefix_only):
+            collided = resolve_atlas(
+                [self.row],
+                policy="pinned-required",
+                encoder_path=self.encoder,
+                out_dir=self.root / "atlas-prefix",
+                pin=self.pin,
+                runner=stub_runner,
+                grid=8,
+            )
+        self.assertFalse(collided.document["validation"]["reference_identical"])
+        self.assertEqual(
+            collided.document["validation"]["reference_output_sha256"], prefix_only
+        )
+
+    def test_non_normal_candidate_is_refused_before_encoding(self) -> None:
+        row = dict(self.row, semantic_class="diffuse")
+        calls: list[str] = []
+
+        def runner(command, cwd):  # pragma: no cover - must not be called
+            calls.append("encoded")
+
+        with self.assertRaises(AtlasDependencyError) as caught:
+            resolve_atlas(
+                [row],
+                policy="pinned-required",
+                encoder_path=self.encoder,
+                out_dir=self.root / "atlas-diffuse",
+                pin=self.pin,
+                runner=runner,
+            )
+        self.assertEqual(caught.exception.code, "atlas_unsupported_semantics")
+        self.assertEqual(calls, [])
 
     def test_two_candidates_are_ambiguous(self) -> None:
         second = self.root / "Textures" / "second.dds"

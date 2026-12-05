@@ -13,7 +13,7 @@ import struct
 from dataclasses import dataclass
 from pathlib import Path
 
-from inventory.dds import DdsError, DdsInfo, is_compressed, parse_dds
+from total_overhaul_mobile.inventory.dds import DdsError, DdsInfo, is_compressed, parse_dds
 
 DDS_MAGIC = b"DDS "
 HEADER_SIZE = 124

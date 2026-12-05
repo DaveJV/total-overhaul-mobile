@@ -24,7 +24,7 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from inventory.config import ConfigError, iter_config_entries
+from total_overhaul_mobile.inventory.config import ConfigError, iter_config_entries
 
 OWNER_CONFIG = "config"
 OWNER_LAUNCHER_DEFAULTS = "launcher_defaults"

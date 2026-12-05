@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from inventory import scan
+from total_overhaul_mobile.inventory import scan
 
 
 class ScanTests(unittest.TestCase):

@@ -5,14 +5,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from textures.batch import (
+from total_overhaul_mobile.textures.batch import (
     BatchError,
     BatchWorker,
     LayerLayout,
     OutputOverride,
     _safe_relative,
 )
-from textures.strip import analyze_top_mip_strip, sha256_file
+from total_overhaul_mobile.textures.strip import analyze_top_mip_strip, sha256_file
 
 from dds_fixture import write_dds
 
@@ -166,8 +166,13 @@ class BatchWorkerTests(unittest.TestCase):
                         "output_path": str(self.override_output),
                         "output_sha256": sha256_file(self.override_output),
                         "transform": {
-                            "method": "external_resize",
+                            "method": "external_aspect_preserving_resize",
                             "tier": 128,
+                            "encoder": {
+                                "name": "texconv",
+                                "version": "synthetic",
+                                "sha256": "d" * 64,
+                            },
                             "output_width": 128,
                             "output_height": 128,
                             "output_bytes": self.override_output.stat().st_size,
@@ -175,8 +180,15 @@ class BatchWorkerTests(unittest.TestCase):
                             "resampling": True,
                         },
                         "validation": {
-                            "visual_review": "synthetic fixture reviewed",
-                            "normal_vectors": "synthetic fixture checked",
+                            "decoded_pixel_validation": {
+                                "method": "independent_bc1_normal_map_compare",
+                                "independent_of_encoder": True,
+                                "source_decoded": True,
+                                "output_decoded": True,
+                                "samples": 64,
+                                "ok": True,
+                                "byte_identical": False,
+                            }
                         },
                     }
                 ]
@@ -196,12 +208,12 @@ class BatchWorkerTests(unittest.TestCase):
 
     def worker(self, **kwargs) -> BatchWorker:
         overrides = kwargs.pop("overrides", OutputOverride.load(self.override_path))
+        kwargs.setdefault("tier", 128)
         return BatchWorker(
             self.manifest,
             LayerLayout.from_plan(self.layout_path),
             self.staging,
             self.results,
-            tier=128,
             overrides=overrides,
             min_free_bytes=0,
             progress_every=1000,
@@ -309,6 +321,39 @@ class BatchWorkerTests(unittest.TestCase):
         self.assertEqual(record["decision"], "copy_exception")
         self.assertEqual(record["reason"], "manifest_size_mismatch")
         self.assertFalse(record["manifest_size_matches"])
+
+    def test_tier_change_invalidates_resume_records(self) -> None:
+        first = self.worker().run()
+        self.assertEqual(first["tier"], 128)
+        records = self.records()
+        first_params = next(iter(records.values()))["params_sha256"]
+        self.assertTrue(first_params)
+
+        second = self.worker(tier=256).run()
+        self.assertEqual(second["tier"], 256)
+        self.assertEqual(second["coverage"]["resumed_rows"], 0)
+        self.assertEqual(
+            second["worker_manifest"]["appended_this_run"], len(records)
+        )
+        self.assertTrue(
+            all(
+                record.get("params_sha256") != first_params
+                for record in self.records().values()
+            )
+        )
+
+    def test_override_identity_change_invalidates_resume_records(self) -> None:
+        self.worker().run()
+        document = json.loads(self.override_path.read_text(encoding="utf-8"))
+        document[0]["transform"]["encoder"] = {
+            "name": "texconv",
+            "version": "stub",
+            "sha256": "0" * 64,
+        }
+        self.override_path.write_text(json.dumps(document), encoding="utf-8")
+        second = self.worker().run()
+        self.assertEqual(second["coverage"]["resumed_rows"], 0)
+        self.assertGreater(second["worker_manifest"]["appended_this_run"], 0)
 
     def test_missing_source_is_an_error_and_reported(self) -> None:
         missing_path = self.root / "src" / "modB" / "textures" / "missing.dds"

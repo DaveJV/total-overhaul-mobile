@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from textures.headers import DDS_HEADER_BYTES, TextureMeta
+from total_overhaul_mobile.textures.headers import DDS_HEADER_BYTES, TextureMeta
 
 
 def make_meta(**overrides) -> TextureMeta:

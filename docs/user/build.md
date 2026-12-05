@@ -2,20 +2,37 @@
 
 Build-only produces a complete Android payload and config without ADB, a serial, or a connected device. It is the same build used before a USB or wireless deployment, and it is the whole workflow for manual transfer.
 
-## Interface status
+## Interface
 
-The reviewed alpha interface is one entry point:
+Install into a fresh virtual environment and use one entry point:
 
 ```text
-tom --version
-tom build --config <total-overhaul-mobile.toml>
-tom stage <name>
-tom clean --stale
+python -m venv .venv
+.venv\Scripts\pip install .
+.venv\Scripts\tom --version
+.venv\Scripts\tom build --config <total-overhaul-mobile.toml>
+.venv\Scripts\tom stage <name> --config <total-overhaul-mobile.toml>
+.venv\Scripts\tom clean --stale --config <total-overhaul-mobile.toml>
 ```
 
-These commands and the `--config` option are part of the reviewed alpha interface. The exact placement of global options and the optional stage selector syntax are provisional until the integration commit fixes them. Do not add or assume flags that are not in the integration help text.
+`tom build` checks the local input manifest before doing work, runs the stages in order, writes stage records, and assembles the output. `tom stage <name>` runs through one stage for diagnostics or resume. The names are `inventory`, `mobile-config`, `texture-plan`, `atlas`, `textures`, `assemble`, and `bundle`. `tom clean --stale` lists non-current stage directories under the configured output root; add `--yes` to remove them. `--json` prints a machine-readable result.
 
-`tom build` checks the local input manifest before doing work, runs the stages in order, writes stage records, and assembles the output. `tom stage <name>` runs one stage for diagnostics or resume. `tom clean --stale` lists non-current stage directories under the configured output root and removes them only after confirmation.
+The build options are:
+
+```text
+--config PATH          TOML configuration file
+--staging PATH         output root outside the repository
+--target-root PATH     absolute POSIX game root for the generated config
+--encoder PATH         user-owned pinned texconv binary
+--atlas-policy POLICY  pinned-required (default) or keep-original
+--no-resume            ignore completed stage records
+--fail-after N         interrupt assembly after N files (resume testing)
+--json                 machine-readable output
+```
+
+`--target-root`, `--staging`, `--encoder`, and `--atlas-policy` override the same keys from the TOML file. There is no `--resume` flag: resume is the default and `--no-resume` disables it. `build.verify_resume_hashes` is a TOML key, not a command-line flag.
+
+`tom verify --bundle <bundle-dir> [--json]` compares the local payload tree against `final-manifest.jsonl` exactly: same paths, same sizes, no extras. It is a local check, not a device verification.
 
 ## Configuration
 
@@ -45,19 +62,23 @@ Keys are split by purpose:
 
 Only build keys enter build stage keys. Changing a deploy value such as the target root or verification level does not invalidate a completed build.
 
-The checked-in `config.example.toml` is the authoritative key list once integration lands. At the reviewed base it still shows a deploy serial in the target/build section; the integration moves deploy-only values out of the build input as required by the alpha review.
+The checked-in `config.example.toml` is the authoritative key list. Deploy-only values live in `[deploy]` and never enter a build stage key.
+
+`layout.target_root` is the new scoped game folder the launcher selects, not the launcher's own user-files root. The generated config directory is the non-overlapping sibling `<target_root>-config` by default; the build refuses a config directory that is nested in or otherwise overlaps the target. See [deploy](deploy.md) and [launcher](launcher.md) for the reference layout.
 
 ## Stages
 
 `tom build` drives these stages:
 
 1. **Inventory.** Parse the effective OpenMW configuration, includes, ordered data directories, fallback archives, content, and groundcover. Produce the frozen input manifest, lookup and collision findings, and measured size accounting.
-2. **Compatibility audit.** Evaluate the ordered plugins and dependencies against the pinned Android profile. Record evidence and blockers. No silent plugin removal.
-3. **Textures.** Apply the approved 1024 tier and the atlas policy. Stage only validated outputs.
-4. **Mobile config.** Generate the target layout, ordered config, settings whitelist, user override candidate, and launcher instructions.
-5. **Assembly.** Build the payload from the final plan and write the final manifest.
+2. **Mobile config.** Generate the target layout, ordered config, settings whitelist, user override candidate, and launcher instructions.
+3. **Texture plan.** Classify texture rows and plan the approved 1024 tier and atlas policy.
+4. **Atlas.** Run the pinned oversized-atlas encoder when a candidate exists, or record the explicit keep-original limitation.
+5. **Textures.** Stage only validated outputs into content-addressed stage directories.
+6. **Assembly.** Build the payload from the final plan and write the final manifest.
+7. **Bundle.** Copy the generated config and write manual-transfer instructions.
 
-The exact stage names used by `tom stage` are the reviewed names above; confirm them in the integration help text.
+Compatibility is an explicit input, not a separate stage: `build.compatibility` must point at an offline compatibility-clearance JSON produced by the compatibility audit. Assembly refuses with `compatibility_clearance_missing` when it is absent; the pipeline never invents a clearance.
 
 ## Frozen inputs and invalidation
 
@@ -76,12 +97,13 @@ Every stage writes `stage-record.json` with schema `stage-record-1`:
 
 The stage key is the SHA-256 of canonical JSON over those fields. Outputs live in `<out>/stages/<stage>/<key[:16]>/`. A changed key means a new directory. Old directories are never mutated and are never deleted automatically. A `partial` stage is never consumed downstream.
 
-Record-level resume inside a stage is allowed only when the stage key matches the current key, the source size and `mtime_ns` match, and the output exists with the recorded size. `--verify-resume-hashes` additionally re-reads the recorded output hash. `--resume` allows a stage to reuse valid records; it does not reuse a record from a different key.
+Record-level resume inside a stage is allowed only when the stage key matches the current key, the source size and `mtime_ns` match, and the output exists with the recorded size. Setting `build.verify_resume_hashes = true` additionally re-reads the recorded output hash. Resume is the default; `--no-resume` disables reuse, and a record from a different key is never reused.
 
 This means:
 
 - Changing the tier, an atlas parameter, the encoder hash, an input digest, or the code digest produces a new stage directory and redoes that stage.
-- Re-running with `--resume` after a real parameter change restages the work rather than reporting the old outputs under the new parameters.
+- Re-running after a real parameter change restages the work rather than reporting the old outputs under the new parameters.
+- Texture batch records also carry the tier, aspect limit, semantic config and override document digest; a record from another parameter set is never resumed even inside one stage directory.
 - Old stage directories remain until you run `tom clean --stale` and confirm.
 
 ## Texture policy

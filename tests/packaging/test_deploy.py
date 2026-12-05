@@ -23,10 +23,10 @@ from transfer_fixtures import (
     write_payload,
 )
 
-from packaging.adb import host_argv_length
-from packaging.deploy import DeployReport, DeploySettings, journal_path, run_deploy
-from packaging.transferplan import load_transfer_plan
-from packaging.transport import TransportError, TransferRefused
+from total_overhaul_mobile.packaging.adb import host_argv_length
+from total_overhaul_mobile.packaging.deploy import DeployReport, DeploySettings, journal_path, run_deploy
+from total_overhaul_mobile.packaging.transferplan import load_transfer_plan
+from total_overhaul_mobile.packaging.transport import TransportError, TransferRefused
 
 
 class Harness:

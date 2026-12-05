@@ -42,7 +42,7 @@ from .omissions import AuthorizationBook
 from .order import OrderSpec, resolve_order
 from .projection import load_projection
 from .results import apply_transform_results, load_transform_results
-from .safepaths import UnsafePath, resolve_under, validate_target_path
+from ..paths import UnsafePath, resolve_under, validate_target_path
 from .shadows import project_shadow_omissions
 
 HASH_MODES = ("none", "manifest", "all")

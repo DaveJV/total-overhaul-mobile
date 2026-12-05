@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from packaging.manifest import load_manifest
-from packaging.model import StagingPlan
-from packaging.results import apply_transform_results, load_transform_results
+from total_overhaul_mobile.packaging.manifest import load_manifest
+from total_overhaul_mobile.packaging.model import StagingPlan
+from total_overhaul_mobile.packaging.results import apply_transform_results, load_transform_results
 
 from pkg_fixtures import loose_row, sha256_bytes, write_file, write_manifest
 

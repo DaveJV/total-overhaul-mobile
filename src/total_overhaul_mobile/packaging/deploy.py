@@ -72,10 +72,13 @@ from .transport import (
     validate_absolute_root,
     validate_target_under_game_root,
 )
+from ..paths import is_launcher_owned_config_path, posix_paths_overlap
 
 JOURNAL_SCHEMA = "transfer-journal-1"
 MARKER_NAME = ".tom-install.json"
 MARKER_SCHEMA = "tom-install-1"
+CONFIG_MARKER_NAME = ".tom-config.json"
+CONFIG_MARKER_SCHEMA = "tom-config-1"
 REPORT_SCHEMA = "deploy-report-1"
 VERIFICATION_LEVELS = ("sizes", "full")
 BATCH_FILES = 256
@@ -170,6 +173,82 @@ class InstallMarker:
                 )
         return cls(
             install_id=payload["install_id"],
+            payload_digest=payload["payload_digest"],
+            identity_digest=payload["identity_digest"],
+            state=payload["state"],
+            created_at=payload["created_at"],
+            updated_at=payload["updated_at"],
+        )
+
+
+@dataclass(frozen=True)
+class ConfigMarker:
+    """Ownership marker for the tool-owned config directory.
+
+    The config directory lives outside the payload target, so the target install
+    marker cannot claim it.  A pre-existing non-empty config directory without
+    this marker is never written to.
+    """
+
+    payload_digest: str
+    identity_digest: str
+    state: str
+    created_at: str
+    updated_at: str
+
+    def to_json(self) -> dict[str, str]:
+        return {
+            "schema": CONFIG_MARKER_SCHEMA,
+            "payload_digest": self.payload_digest,
+            "identity_digest": self.identity_digest,
+            "state": self.state,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+    def to_bytes(self) -> bytes:
+        text = json.dumps(
+            self.to_json(), ensure_ascii=False, indent=2, sort_keys=True
+        )
+        return (text + "\n").encode("utf-8")
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> "ConfigMarker":
+        try:
+            payload = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise TransferRefused(
+                "config_marker_invalid",
+                f"config marker is not valid JSON: {exc}",
+            ) from exc
+        if not isinstance(payload, dict) or payload.get("schema") != CONFIG_MARKER_SCHEMA:
+            raise TransferRefused(
+                "config_marker_invalid", "config marker has an unexpected schema"
+            )
+        required = (
+            "payload_digest",
+            "identity_digest",
+            "state",
+            "created_at",
+            "updated_at",
+        )
+        missing = [name for name in required if not isinstance(payload.get(name), str)]
+        if missing:
+            raise TransferRefused(
+                "config_marker_invalid",
+                "config marker is missing " + ", ".join(missing),
+            )
+        if payload["state"] not in {"incomplete", "complete"}:
+            raise TransferRefused(
+                "config_marker_invalid", "config marker has an unknown state"
+            )
+        for name in ("payload_digest", "identity_digest"):
+            value = payload[name]
+            if len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+                raise TransferRefused(
+                    "config_marker_invalid", f"config marker {name} is malformed"
+                )
+        return cls(
             payload_digest=payload["payload_digest"],
             identity_digest=payload["identity_digest"],
             state=payload["state"],
@@ -378,6 +457,8 @@ class DeployReport:
     batches_verified: int = 0
     journal: str = ""
     install_marker: str = "absent"
+    config_root: str = ""
+    config_marker: str = "absent"
     replacement_planned: bool = False
     warnings: list[str] = field(default_factory=list)
     limitations: list[str] = field(default_factory=list)
@@ -412,6 +493,8 @@ class DeployReport:
             "batches_verified": self.batches_verified,
             "journal": self.journal,
             "install_marker": self.install_marker,
+            "config_root": self.config_root,
+            "config_marker": self.config_marker,
             "replacement_planned": self.replacement_planned,
             "warnings": self.warnings,
             "limitations": self.limitations,
@@ -465,6 +548,18 @@ class Deployer:
             if config_root
             else None
         )
+        if self.config_root and is_launcher_owned_config_path(self.config_root):
+            raise TransferRefused(
+                "config_root_launcher_owned",
+                f"config root {self.config_root!r} is the launcher's own user "
+                "config location; choose a tool-owned directory",
+            )
+        if self.config_root and posix_paths_overlap(self.config_root, self.target):
+            raise TransferRefused(
+                "config_target_overlap",
+                f"config root {self.config_root!r} overlaps the install target "
+                f"{self.target!r}; choose a separate tool-owned directory",
+            )
         self.verification = verification
         self.reserve_bytes = max(int(reserve_bytes), 0)
         self.replace_recognized = replace_recognized
@@ -484,7 +579,10 @@ class Deployer:
         self.journal: dict[str, Any] = {}
         self.journal_warning: str | None = None
         self.marker: InstallMarker | None = None
+        self.config_marker: ConfigMarker | None = None
         self.target_decision = "unknown"
+        self.config_decision = "none"
+        self.config_modified = False
         self.replacement_planned = False
         self.batches: list[Batch] = []
         self._verified_digests: dict[str, str] = {}
@@ -501,6 +599,7 @@ class Deployer:
             files_planned=plan.total_files,
             bytes_planned=plan.total_bytes,
             journal=str(self.journal_file),
+            config_root=self.config_root or "",
         )
         self.report.warnings = self.warnings
         self.report.limitations = [
@@ -531,12 +630,12 @@ class Deployer:
                 "device_toolbox_incomplete",
                 "the device is missing required tools: " + ", ".join(missing),
             )
-        if self.config_files and self.config_root:
-            if not self.transport.is_dir(self.config_root):
+        if self.config_files:
+            if not self.config_root:
                 raise TransferRefused(
-                    "config_root_missing",
-                    f"config directory does not exist: {self.config_root}",
+                    "config_root_missing", "config files require an explicit config root"
                 )
+            self._inspect_config()
         self._inspect_target()
         self._check_capacity()
         return self.report
@@ -626,6 +725,240 @@ class Deployer:
         self.report.install_marker = self.marker.state
         self.report.replacement_planned = self.replacement_planned
 
+    # -- config ownership -------------------------------------------------
+    def _inspect_config(self) -> None:
+        """Decide how to install config before any device mutation.
+
+        A non-empty config directory is only usable when this tool wrote the
+        marker.  Changed owned files are detected here and are never
+        overwritten without ``replace_recognized`` plus confirmation.
+        """
+
+        assert self.config_root is not None
+        exists = self.transport.exists(self.config_root)
+        if exists and not self.transport.is_dir(self.config_root):
+            raise TransferRefused(
+                "config_not_directory",
+                f"config root is not a directory: {self.config_root}",
+            )
+        names = self.transport.list_dir(self.config_root) if exists else []
+        if not exists or not names:
+            self.config_decision = "fresh"
+            self.report.config_marker = "absent"
+            return
+        if CONFIG_MARKER_NAME not in names:
+            raise TransferRefused(
+                "config_not_owned",
+                (
+                    f"{self.config_root} is not empty and has no "
+                    f"{CONFIG_MARKER_NAME} marker; choose a new tool-owned "
+                    "config directory instead of overwriting existing files"
+                ),
+            )
+        self.config_marker = ConfigMarker.from_bytes(
+            self.transport.read_file(
+                f"{self.config_root}/{CONFIG_MARKER_NAME}", max_bytes=64 * 1024
+            )
+        )
+        self.report.config_marker = self.config_marker.state
+        if self.report.verify_only:
+            # Verify-only never mutates, so it records the marker and lets
+            # _verify_config_state report any mismatch as a verification error.
+            self.config_decision = "verify"
+            return
+        replacement = False
+        if self.config_marker.identity_digest != self.identity.digest:
+            replacement = True
+            if not self.replace_recognized:
+                raise TransferRefused(
+                    "config_identity_mismatch",
+                    "the config directory belongs to another device identity; "
+                    "pass --replace-recognized to replace it",
+                )
+        elif self.config_marker.payload_digest != self.plan.payload_digest:
+            replacement = True
+            if not self.replace_recognized:
+                raise TransferRefused(
+                    "config_recognized",
+                    "the config directory holds a different recognized "
+                    "installation; pass --replace-recognized to replace it",
+                )
+
+        self.config_modified = self._config_files_changed()
+        if self.config_modified and not replacement and not self.replace_recognized:
+            raise TransferRefused(
+                "config_modified",
+                (
+                    f"{self.config_root} contains changed files (for example a "
+                    "runtime-written settings.cfg); pass --replace-recognized "
+                    "to back them up and overwrite them"
+                ),
+            )
+        if replacement or self.config_modified:
+            self.config_decision = "replace"
+        elif self.config_marker.state == "complete":
+            self.config_decision = "existing_complete"
+        else:
+            self.config_decision = "resume"
+
+    def _config_files_changed(self) -> bool:
+        if not self.config_files:
+            return False
+        changed = False
+        for item in self.config_files:
+            if not self.transport.is_file(item.remote_path):
+                continue
+            try:
+                digest = self.transport.sha256_many([item.remote_path])[
+                    item.remote_path
+                ]
+            except (TransferRefused, TransportError) as exc:
+                raise TransferRefused(
+                    "config_hash_unreadable",
+                    f"cannot hash existing config file {item.remote_path}: {exc}",
+                ) from exc
+            expected = item.sha256 or _sha256_file(item.local_path)
+            if digest != expected:
+                changed = True
+        return changed
+
+    def _prepare_config(self) -> None:
+        """Confirm and back up a replacement before any target mutation."""
+
+        if not self.config_files or self.config_decision != "replace":
+            return
+        assert self.config_root is not None
+        prompt = (
+            f"Replace the tool-owned config files at {self.config_root}? "
+            "Existing files will be backed up on this host first."
+        )
+        if self.confirm is None or not self.confirm(prompt):
+            raise TransferRefused(
+                "replace_not_confirmed",
+                "replacement of the tool-owned config directory was not confirmed",
+            )
+        self._backup_config()
+        self.report.replacement_planned = True
+
+    def _backup_config(self) -> None:
+        assert self.config_root is not None
+        for item in self.config_files:
+            if not self.transport.is_file(item.remote_path):
+                continue
+            destination = (
+                self.artifact_root
+                / "backup"
+                / (item.role or "config")
+                / Path(item.remote_path).name
+            )
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            completed = self.transport.runner.run(
+                ["pull", item.remote_path, str(destination)], timeout=120
+            )
+            if not completed.ok:
+                raise TransportError(
+                    f"cannot back up config file {item.remote_path}: "
+                    f"{completed.error_text()}"
+                )
+
+    def _claim_config(self) -> None:
+        if not self.config_files:
+            return
+        assert self.config_root is not None
+        if not self.transport.exists(self.config_root):
+            self._config_shell(f"mkdir -p {shlex.quote(self.config_root)}")
+        timestamp = _now()
+        previous = self.config_marker
+        marker = ConfigMarker(
+            payload_digest=self.plan.payload_digest,
+            identity_digest=self.identity.digest,
+            state="incomplete",
+            created_at=previous.created_at if previous else timestamp,
+            updated_at=timestamp,
+        )
+        self._write_config_marker(marker)
+        self.config_marker = marker
+        self.report.config_marker = "incomplete"
+
+    def _finalize_config(self) -> None:
+        if not self.config_files:
+            return
+        assert self.config_marker is not None
+        marker = ConfigMarker(
+            payload_digest=self.plan.payload_digest,
+            identity_digest=self.identity.digest,
+            state="complete",
+            created_at=self.config_marker.created_at,
+            updated_at=_now(),
+        )
+        expected = marker.to_bytes()
+        self._write_config_marker(marker)
+        remote = f"{self.config_root}/{CONFIG_MARKER_NAME}"
+        readback = self.transport.read_file(remote, max_bytes=64 * 1024)
+        if readback != expected:
+            raise TransferRefused(
+                "config_marker_verify_failed",
+                "tool-owned config marker read-back does not match",
+            )
+        self.report.config_marker = "complete"
+
+    def _write_config_marker(self, marker: ConfigMarker) -> None:
+        assert self.config_root is not None
+        remote = f"{self.config_root}/{CONFIG_MARKER_NAME}"
+        temp = f"{remote}.tom-part"
+        data = marker.to_bytes()
+        self._config_shell(f"cat > {shlex.quote(temp)}", data)
+        self._config_shell(f"mv {shlex.quote(temp)} {shlex.quote(remote)}")
+
+    def _config_shell(self, script: str, stdin: bytes | None = None) -> None:
+        completed = self.transport.runner.shell(
+            script, stdin=stdin, timeout=120
+        )
+        if not completed.ok:
+            raise TransportError(
+                f"config operation failed ({completed.returncode}): "
+                f"{completed.error_text() or completed.text().strip()}"
+            )
+
+    def _verify_config_state(self) -> None:
+        """Verify-only path: the config marker and files must be complete."""
+
+        if not self.config_files:
+            return
+        assert self.config_root is not None
+        if not self.transport.exists(self.config_root) or not self.transport.is_dir(
+            self.config_root
+        ):
+            raise TransferRefused(
+                "config_root_missing",
+                f"tool-owned config directory is missing: {self.config_root}",
+            )
+        names = self.transport.list_dir(self.config_root)
+        if CONFIG_MARKER_NAME not in names:
+            raise TransferRefused(
+                "config_not_owned",
+                f"{self.config_root} has no {CONFIG_MARKER_NAME} marker",
+            )
+        marker = ConfigMarker.from_bytes(
+            self.transport.read_file(
+                f"{self.config_root}/{CONFIG_MARKER_NAME}", max_bytes=64 * 1024
+            )
+        )
+        if marker.state != "complete":
+            raise TransferRefused(
+                "config_incomplete",
+                "the tool-owned config directory was not finalized",
+            )
+        if (
+            marker.payload_digest != self.plan.payload_digest
+            or marker.identity_digest != self.identity.digest
+        ):
+            raise TransferRefused(
+                "config_mismatch",
+                "the tool-owned config marker does not match this payload or device",
+            )
+        self._verify_auxiliary()
+
     def _pending_bytes(self) -> int:
         journal, _ = _load_journal(
             self.journal_file,
@@ -685,10 +1018,12 @@ class Deployer:
                     "journal_missing", "no matching transfer journal to verify"
                 )
             self._verify_all()
+            self._verify_config_state()
             self.report.verification_achieved = self.verification
             self.report.transfer_complete = True
             self.report.finished_at = _now()
             return self.report
+        self._prepare_config()
         self._claim_target()
         self.batches = build_batches(
             self.plan,
@@ -733,6 +1068,7 @@ class Deployer:
             self._verify_all()
             self._push_config_files()
             self._verify_critical()
+            self._finalize_config()
             self._finalize_marker()
             self.report.verification_achieved = self.verification
             self.report.transfer_complete = True
@@ -1138,12 +1474,23 @@ class Deployer:
         self.report.install_marker = "complete"
 
     def _push_config_files(self) -> None:
+        self._claim_config()
         for item in self.config_files:
             if not item.remote_path.startswith((self.config_root or "") + "/"):
                 raise TransferRefused(
                     "config_path_outside_root",
                     f"config file {item.remote_path} is outside {self.config_root}",
                 )
+            expected = item.sha256 or _sha256_file(item.local_path)
+            if self.transport.is_file(item.remote_path):
+                existing = self.transport.sha256_many([item.remote_path])[
+                    item.remote_path
+                ]
+                if existing == expected:
+                    # Repeated apply keeps identical bytes and leaves the file
+                    # untouched.  A changed owned file was either refused or
+                    # explicitly backed up and confirmed before this point.
+                    continue
             temp = f"{item.remote_path}.tom-part"
             completed = self.transport.runner.run(
                 ["push", str(item.local_path), temp], timeout=120
@@ -1195,6 +1542,7 @@ class DeploySettings:
     verification: str = "sizes"
     reserve_bytes: int = 0
     replace_recognized: bool = False
+    expected_transport: str | None = None
     config_root: str | None = None
     config_files: Sequence[AuxiliaryFile] = ()
     dry_run: bool = False
@@ -1215,6 +1563,20 @@ def run_deploy(settings: DeploySettings) -> DeployReport:
     require_minimum_version(info)
     rows = discover(discovery)
     row = select(rows, serial=settings.serial)
+    if settings.expected_transport is not None:
+        if settings.expected_transport not in ("usb", "wireless"):
+            raise TransferRefused(
+                "transport_invalid",
+                f"unknown configured transport {settings.expected_transport!r}",
+            )
+        if row.route != settings.expected_transport:
+            raise TransferRefused(
+                "transport_mismatch",
+                (
+                    f"deploy.transport is {settings.expected_transport!r} but the "
+                    f"selected row {row.adb_serial!r} is a {row.route!r} route"
+                ),
+            )
     runner = discovery.rebind(
         transport_id=row.transport_id
     ) if row.transport_id else discovery.rebind(adb_serial=row.adb_serial)
@@ -1287,7 +1649,7 @@ def _prompt(message: str) -> bool:
 
 def deploy_main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m packaging.deploy",
+        prog="python -m total_overhaul_mobile.packaging.deploy",
         description="Deploy a final payload over an explicit USB or wireless ADB route",
     )
     parser.add_argument("--final-manifest", required=True, type=Path)

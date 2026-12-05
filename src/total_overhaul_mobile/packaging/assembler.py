@@ -27,7 +27,7 @@ from typing import Any, Callable
 
 from .hashing import CHUNK_SIZE, sha256_file
 from .model import PlanEntry, StagingPlan
-from .safepaths import UnsafePath, resolve_under
+from ..paths import UnsafePath, resolve_under
 
 STATE_FILE = ".packaging-state.json"
 STAGING_MANIFEST = "staging-manifest.json"

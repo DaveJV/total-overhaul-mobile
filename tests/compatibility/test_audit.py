@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from compatibility import (
+from total_overhaul_mobile.compatibility import (
     ANDIWELI_051_020,
     PC_052,
     assess,
@@ -14,8 +14,8 @@ from compatibility import (
     scan_lua,
     scan_media,
 )
-from compatibility.audit import ConfigScan, DdsScan, LuaScan, MediaScan
-from compatibility.model import Status
+from total_overhaul_mobile.compatibility.audit import ConfigScan, DdsScan, LuaScan, MediaScan
+from total_overhaul_mobile.compatibility.model import Status
 
 
 def write_dds(path: Path, fourcc: bytes, width: int, height: int, raw_bpp: int = 0):

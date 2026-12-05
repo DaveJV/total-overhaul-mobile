@@ -51,9 +51,11 @@ from .strip import (
     sha256_file,
     strip_top_mips,
 )
+from ..paths import UnsafePath, validate_target_path
 
 SCHEMA = "texture-batch-result-1"
 SUMMARY_SCHEMA = "texture-batch-summary-1"
+PARAMS_SCHEMA = "texture-batch-params-1"
 DEFAULT_TIER = 1024
 DEFAULT_MIN_FREE_BYTES = 10 * 1024**3
 GIB = 1024**3
@@ -219,17 +221,12 @@ class OutputOverride:
 
 
 def _safe_relative(relative_path: str) -> Path:
-    normalized = relative_path.replace("\\", "/")
-    if normalized.startswith("/") or normalized.startswith("//"):
-        raise BatchError(f"unsafe relative path {relative_path!r}")
-    normalized = normalized.strip("/")
-    parts = [part for part in normalized.split("/") if part]
-    if not parts:
-        raise BatchError(f"empty relative path {relative_path!r}")
-    for part in parts:
-        if part in {".", ".."} or ":" in part or part.endswith(" ") or part.endswith("."):
-            raise BatchError(f"unsafe relative path {relative_path!r}")
-    return Path(*parts)
+    """Adopt the shared target-path policy before any staging write."""
+    try:
+        normalized = validate_target_path(relative_path)
+    except UnsafePath as exc:
+        raise BatchError(f"unsafe relative path {relative_path!r}: {exc}") from exc
+    return Path(*normalized.split("/"))
 
 
 def _iter_texture_rows(manifest_path: Path) -> Iterator[dict]:
@@ -298,14 +295,26 @@ def _copy_verified(source: Path, destination: Path) -> dict:
     }
 
 
+def _params_sha256(params: dict) -> str:
+    text = json.dumps(
+        params, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def _resume_valid(
     record: dict,
     row: dict,
     staging_dir: Path,
     *,
     verify_output_hash: bool,
+    expected_params_sha256: str,
 ) -> bool:
     if record.get("schema") != SCHEMA:
+        return False
+    if record.get("params_schema") != PARAMS_SCHEMA:
+        return False
+    if record.get("params_sha256") != expected_params_sha256:
         return False
     decision = record.get("decision")
     source_path = Path(str(row.get("source_path", "")))
@@ -344,9 +353,16 @@ def _strip_details(plan) -> dict:
     return plan.as_dict()
 
 
-def _new_record(row: dict, assignment: LayerAssignment, staging_path: str | None) -> dict:
+def _new_record(
+    row: dict,
+    assignment: LayerAssignment,
+    staging_path: str | None,
+    params_sha256: str,
+) -> dict:
     return {
         "schema": SCHEMA,
+        "params_schema": PARAMS_SCHEMA,
+        "params_sha256": params_sha256,
         "asset_id": row.get("asset_id"),
         "relative_path": row.get("relative_path"),
         "source_path": row.get("source_path"),
@@ -396,6 +412,25 @@ class BatchWorker:
         self.progress_every = max(1, progress_every)
         self.records_path = results_dir / "worker-manifest.jsonl"
         self.errors_path = results_dir / "worker-errors.jsonl"
+        self.params = {
+            "schema": PARAMS_SCHEMA,
+            "tier": tier,
+            "aspect_limit": aspect_limit,
+            "semantic_config": config.to_dict(),
+            "overrides": [
+                {
+                    "asset_id": override.asset_id,
+                    "source_sha256": override.source_sha256,
+                    "output_sha256": override.output_sha256,
+                    "transform": override.transform,
+                    "validation": override.validation,
+                }
+                for override in sorted(
+                    self.overrides.values(), key=lambda item: item.asset_id
+                )
+            ],
+        }
+        self.params_sha256 = _params_sha256(self.params)
 
     # ------------------------------------------------------------------ checks
     def _preflight(self) -> dict:
@@ -475,11 +510,14 @@ class BatchWorker:
                             row,
                             self.staging_dir,
                             verify_output_hash=False,
+                            expected_params_sha256=self.params_sha256,
                         )
                     ):
                         counts["resumed"] += 1
                         continue
-                    record = _new_record(row, assignment, None)
+                    record = _new_record(
+                        row, assignment, None, self.params_sha256
+                    )
                     record.update(
                         source_bytes=engine_stat.st_size if engine_stat else row.get("bytes"),
                         source_mtime_ns=engine_stat.st_mtime_ns if engine_stat else None,
@@ -497,6 +535,7 @@ class BatchWorker:
                         row,
                         self.staging_dir,
                         verify_output_hash=self.verify_resume_hashes,
+                        expected_params_sha256=self.params_sha256,
                     ):
                         counts["resumed"] += 1
                         processed += 1
@@ -561,7 +600,7 @@ class BatchWorker:
         staging_path = f"{assignment.target_layer}/{staging_rel.as_posix()}"
         destination = self.staging_dir / Path(staging_path.replace("/", os.sep))
 
-        record = _new_record(row, assignment, staging_path)
+        record = _new_record(row, assignment, staging_path, self.params_sha256)
         if assignment.kind == "unmapped":
             record["layer_warning"] = assignment.reason
 

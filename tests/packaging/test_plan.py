@@ -4,12 +4,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from packaging.budget import BudgetPolicy
-from packaging.gates import CompatibilityClearance, TargetFilesystem
-from packaging.manifest import load_manifest
-from packaging.model import StagingPlan
-from packaging.omissions import AuthorizationBook
-from packaging.plan import PlanRequest, build_plan
+from total_overhaul_mobile.packaging.budget import BudgetPolicy
+from total_overhaul_mobile.packaging.gates import CompatibilityClearance, TargetFilesystem
+from total_overhaul_mobile.packaging.manifest import load_manifest
+from total_overhaul_mobile.packaging.model import StagingPlan
+from total_overhaul_mobile.packaging.omissions import AuthorizationBook
+from total_overhaul_mobile.packaging.plan import PlanRequest, build_plan
 
 from pkg_fixtures import (
     TARGET_ROOT,

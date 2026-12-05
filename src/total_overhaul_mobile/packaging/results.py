@@ -27,7 +27,7 @@ from typing import Any
 from .hashing import sha256_file
 from .manifest import ManifestDataset
 from .model import StagingPlan
-from .safepaths import UnsafePath, resolve_under
+from ..paths import UnsafePath, resolve_under
 
 RESULT_SCHEMAS = ("texture-transform-result-1",)
 REQUIRED_FLAGS = (

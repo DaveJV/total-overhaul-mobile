@@ -26,7 +26,7 @@ from .adb import (
     timeout_for,
 )
 from .devices import DeviceRow
-from .safepaths import UnsafePath, validate_target_path
+from ..paths import UnsafePath, validate_target_path
 
 MAX_REMOTE_PATH_BYTES = 4096
 MAX_LISTING_RECORD_BYTES = 8 * 1024
@@ -216,6 +216,14 @@ class Transport:
             return completed.returncode == 0
         raise TransportError(
             f"test -d failed ({completed.returncode}): {completed.error_text()}"
+        )
+
+    def is_file(self, remote: str) -> bool:
+        completed = self.shell(_quote("test", "-f", remote), timeout=30)
+        if completed.returncode in (0, 1):
+            return completed.returncode == 0
+        raise TransportError(
+            f"test -f failed ({completed.returncode}): {completed.error_text()}"
         )
 
     def list_dir(self, remote: str) -> list[str]:
