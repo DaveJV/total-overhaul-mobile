@@ -1,22 +1,24 @@
 """Read-only texture planning for the texture workstream.
 
-The module classifies effective DDS winners by semantics, projects conservative
-1024/2048 dimension tiers with mip preservation, and estimates both on-disk and
-RGBA8-expanded runtime footprint.  It never transforms or writes source assets;
-only the explicit results and staging directories named by the caller are
-written.
+The module classifies effective DDS winners by semantics, computes conservative
+and conditional 1024 projections using byte-preserving top-mip stripping, and
+estimates both on-disk and RGBA8-expanded runtime footprint.  It never
+resamples pixels and never writes source assets; only the explicit results and
+staging directories named by the caller are written.
 """
 
 from .planner import PlanResult, PlanRow, build_plan, write_outputs
 from .semantics import SemanticConfig, classify_semantic
-from .sizing import projection_for_tier
+from .strip import StripPlan, analyze_top_mip_strip, strip_top_mips
 
 __all__ = [
     "PlanResult",
     "PlanRow",
     "SemanticConfig",
+    "StripPlan",
+    "analyze_top_mip_strip",
     "build_plan",
     "classify_semantic",
-    "projection_for_tier",
+    "strip_top_mips",
     "write_outputs",
 ]

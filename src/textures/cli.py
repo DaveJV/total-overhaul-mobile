@@ -28,7 +28,7 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         type=int,
         dest="tiers",
-        help="long-side tier; repeat for several (default: 1024 and 2048)",
+        help="long-side tier; repeat for several (default: 1024)",
     )
     plan_parser.add_argument(
         "--config",
@@ -40,10 +40,11 @@ def main(argv: list[str] | None = None) -> int:
         "--sample-staging",
         type=Path,
         default=None,
-        help="explicit staging directory for bounded sample validation",
+        help="explicit private staging directory for bounded transform samples",
     )
     plan_parser.add_argument("--sample-files", type=int, default=8)
-    plan_parser.add_argument("--sample-bytes", type=int, default=32 * 1024 * 1024)
+    plan_parser.add_argument("--sample-bytes", type=int, default=16 * 1024 * 1024)
+    plan_parser.add_argument("--sample-file-bytes", type=int, default=2 * 1024 * 1024)
 
     args = parser.parse_args(argv)
     if args.command == "plan":
@@ -55,6 +56,7 @@ def main(argv: list[str] | None = None) -> int:
             sample_staging=args.sample_staging,
             sample_max_files=args.sample_files,
             sample_max_bytes=args.sample_bytes,
+            sample_max_file_bytes=args.sample_file_bytes,
         )
         written = write_outputs(result, args.results_dir)
         payload = {

@@ -1,4 +1,4 @@
-"""Render the texture plan as a human-readable, explicitly non-certifying report."""
+"""Render the 1024 top-mip-strip texture plan as a non-certifying report."""
 
 from __future__ import annotations
 
@@ -27,21 +27,21 @@ def _pct(saved: int, original: int) -> str:
     return f"{100 * saved / original:.1f}%"
 
 
-def _class_table(tier_summary: dict) -> list[str]:
+def _view_table(view: dict) -> list[str]:
     lines = [
-        "| Semantic class | Files | Policy | Original GiB | Projected GiB | Saved GiB | Saved % | Runtime RGBA8 orig -> proj GiB | Proposed files |",
+        "| Semantic class | Files | Policy | Original GiB | Projected GiB | Saved GiB | Saved % | Runtime RGBA8 orig -> proj GiB | Proposed |",
         "|---|---:|---|---:|---:|---:|---:|---:|---:|",
     ]
-    for semantic in sorted(tier_summary["by_class"]):
-        bucket = tier_summary["by_class"][semantic]
+    for semantic in sorted(view["by_class"]):
+        bucket = view["by_class"][semantic]
         lines.append(
-            f"| {semantic} | {bucket['files']:,} | {bucket.get('policy', '')} | "
+            f"| {semantic} | {bucket['files']:,} | {bucket['policy']} | "
             f"{_gib(bucket['original_bytes'])} | {_gib(bucket['projected_bytes'])} | "
             f"{_gib(bucket['saved_bytes'])} | {_pct(bucket['saved_bytes'], bucket['original_bytes'])} | "
             f"{_gib(bucket['runtime_original_bytes'])} -> {_gib(bucket['runtime_projected_bytes'])} | "
             f"{bucket['proposed_files']:,} |"
         )
-    totals = tier_summary["totals"]
+    totals = view["totals"]
     lines.append(
         f"| **All DDS** | **{totals['files']:,}** | mixed | **{_gib(totals['original_bytes'])}** | "
         f"**{_gib(totals['projected_bytes'])}** | **{_gib(totals['saved_bytes'])}** | "
@@ -49,31 +49,21 @@ def _class_table(tier_summary: dict) -> list[str]:
         f"**{_gib(totals['runtime_original_bytes'])} -> {_gib(totals['runtime_projected_bytes'])}** | "
         f"**{totals['proposed_files']:,}** |"
     )
-    lines.append(
-        f"| *Conservative (diffuse/detail/glow only)* | {totals['files']:,} | project-only | "
-        f"{_gib(totals['original_bytes'])} | {_gib(totals['conservative_projected_bytes'])} | "
-        f"{_gib(totals['conservative_saved_bytes'])} | "
-        f"{_pct(totals['conservative_saved_bytes'], totals['original_bytes'])} | n/a | "
-        f"{totals['conservative_proposed_files']:,} |"
-    )
     return lines
 
 
-def _format_table(summary: dict) -> list[str]:
-    tiers = summary["tiers"]
+def _format_table(view: dict, conservative: dict) -> list[str]:
+    formats = view["by_format"]
     lines = [
-        "| Format | Files | Original GiB | "
-        + " | ".join(f"Projected {tier} GiB" for tier in tiers)
-        + " |",
-        "|---|---:|---:|" + "---:|" * len(tiers),
+        "| Format | Files | Original GiB | Conditional GiB | Conservative GiB |",
+        "|---|---:|---:|---:|---:|",
     ]
-    formats = summary["projections"][str(tiers[0])]["by_format"]
     for label in sorted(formats, key=lambda item: -formats[item]["original_bytes"]):
-        row = [f"| {label} | {formats[label]['files']:,} | {_gib(formats[label]['original_bytes'])}"]
-        for tier in tiers:
-            projected = summary["projections"][str(tier)]["by_format"].get(label, {}).get("projected_bytes")
-            row.append(f"{_gib(projected)}")
-        lines.append(" | ".join(row) + " |")
+        lines.append(
+            f"| {label} | {formats[label]['files']:,} | {_gib(formats[label]['original_bytes'])} | "
+            f"{_gib(formats[label]['projected_bytes'])} | "
+            f"{_gib(conservative['by_format'].get(label, {}).get('projected_bytes'))} |"
+        )
     return lines
 
 
@@ -83,95 +73,181 @@ def render_report(result: PlanResult, *, results_dir: Path) -> str:
     model = summary["size_model_check"]
     oversized = summary["oversized"]
     budget = summary["budget_context"]
+    transform = summary["transform"]
     tools = summary["tool_probe"]["tools"]
     available_tools = [name for name, info in tools.items() if info["available"]]
+    tier = str(summary["tiers"][0])
+    projection = summary["projections"][tier]
+    conditional = projection["conditional"]
+    conservative = projection["conservative"]
 
     lines = [
-        "# Texture plan: effective-winner size projections",
+        "# Texture plan: 1024 byte-preserving top-mip strip",
         "",
         f"Generated: {summary['generated_at']}  ",
         f"Manifest: `{summary['manifest']}`  ",
         f"Results: `{results_dir}`",
         "",
-        "This is texture-workstream planning evidence. It does not transform assets and does not certify",
-        "G0, G0.5, G1 or any release gate. G0 and G0.5 remain provisional for the target",
-        "filesystem and GL4ES runtime behavior.",
+        "This is texture-workstream planning evidence. It does not transform sources in bulk,",
+        "does not resample pixels, and does not certify G0, G0.5, G1 or any release gate.",
+        "Device proof remains pending.",
         "",
         "## Method",
         "",
         "- Read the inventory manifest read-only and select rows with `kind=texture` and `effective=true`.",
-        "- Parse only DDS headers for loose winners; archive members and non-DDS textures are protected.",
-        "- Classify by configurable filename suffixes and path roots. Normal, specular, height, alpha",
-        "  and material maps are conditional; UI, lookup, support, environment and special formats are protected.",
-        "- Clamp the longest side to each tier, preserve aspect ratio, never upscale, and keep the original",
-        "  mip count capped by the projected full chain.",
-        "- Retain BC1/BC2/BC3 and uncompressed formats. No ASTC/ETC2/BC5/BC7 selection is made.",
-        "- Compute on-disk bytes analytically from the DDS header (8-byte BC1 blocks, 16-byte BC2/BC3 blocks,",
-        "  uncompressed bit depth, volume depth halving per mip).",
-        "- Compute RGBA8 runtime footprint separately, because GL4ES software-expands compressed textures",
-        "  and the port avoids 16-bit uploads. This is a full-residency estimate, not a measurement.",
+        "- Validate every loose DDS winner strictly: DDS magic and header size, 124-byte header,",
+        "  32-byte pixel format, 2D single-surface geometry, header flags, declared mip count,",
+        "  and an exact `file size = header + declared mip chain` payload match.",
+        "- Accept only BC1/BC2/BC3 (legacy DXT or DX10) and legacy uncompressed 8/16/24/32-bit",
+        "  RGB(A)/luminance formats. Volumes, cubemaps, arrays, unknown formats and malformed",
+        "  payloads are kept whole.",
+        "- For an eligible tier overflow, drop whole top mip levels until the longest side fits 1024.",
+        "- Rewrite only width, height, mip count, pitch/linear-size and the matching mip/complex flags.",
+        "- Copy the surviving encoded payload slice byte-for-byte. No pixel decode, resample,",
+        "  normal renormalisation, alpha repack or format conversion is performed.",
+        "- Protect UI, lookup, support, environment, special, volume/cubemap/array and unknown assets.",
+        "- Keep no-mip and malformed assets whole and record explicit blockers; do not substitute",
+        "  optimistic resize arithmetic for them.",
         "",
         "## Coverage",
         "",
         f"- Effective texture rows: {coverage['effective_texture_rows']:,}",
         f"- Loose DDS winners parsed: {coverage['loose_dds_files']:,} ({_gib(coverage['loose_dds_bytes'])} GiB)",
-        f"- Archive texture members (whole-archive policy, excluded): {coverage['archive_texture_files']:,} "
-        f"({_gib(coverage['archive_texture_bytes'])} GiB logical)",
-        f"- Non-DDS textures (protected, excluded): {coverage['non_dds_files']:,} "
-        f"({_gib(coverage['non_dds_bytes'])} GiB)",
+        f"- Archive texture members (whole-archive policy, excluded): {coverage['archive_texture_files']:,} ",
+        f"  ({_gib(coverage['archive_texture_bytes'])} GiB logical)",
+        f"- Non-DDS textures (protected, excluded): {coverage['non_dds_files']:,} ",
+        f"  ({_gib(coverage['non_dds_bytes'])} GiB)",
         f"- Alpha-capable DDS winners: {summary['alpha_capable_files']:,}",
         "",
-        "## Tier projections by semantic class",
+        "## Top-mip-strip eligibility",
         "",
+        f"- Transform method: `{transform['method']}`; resampling: {transform['resampling']}.",
+        f"- Eligible files: {transform['eligible_files']:,} "
+        f"({_gib(transform['eligible_source_bytes'])} GiB source).",
+        f"- Eligible output: {_gib(transform['eligible_output_bytes'])} GiB; "
+        f"saved {_gib(transform['eligible_saved_bytes'])} GiB.",
+        "",
+        "Decision counts:",
+        "",
+        "| Decision | Files |",
+        "|---|---:|",
     ]
-    for tier in summary["tiers"]:
-        lines.extend(
-            [
-                f"### {tier} tier",
-                "",
-                *_class_table(summary["projections"][str(tier)]),
-                "",
-            ]
-        )
+    for decision, count in transform["decisions"].items():
+        lines.append(f"| {decision} | {count:,} |")
     lines.extend(
         [
-            "`All DDS` transforms project and conditional classes. `Conservative` transforms only the",
-            "project-policy classes (diffuse/detail/glow) and keeps normal/specular/height/alpha/material",
-            "and protected assets unchanged.",
+            "",
+            "## 1024 projections",
+            "",
+            "### Conditional view (diffuse/detail/glow plus normal/specular/height/alpha/material)",
+            "",
+            *_view_table(conditional),
+            "",
+            "### Conservative view (diffuse/detail/glow only)",
+            "",
+            *_view_table(conservative),
+            "",
+            "The conditional view transforms conditional classes only when the surviving payload bytes",
+            "are retained exactly. It is reported separately because it requires explicit approval and",
+            "representative visual checks. The conservative view leaves every conditional and protected",
+            "asset byte-identical.",
+            "",
+            "## No-mip and malformed exceptions",
+            "",
+        ]
+    )
+    no_mip = transform["no_mip_over_tier"]
+    lines.append(
+        f"- Single-mip assets above 1024 px kept whole: {no_mip['files']:,} "
+        f"({_gib(no_mip['bytes'])} GiB)."
+    )
+    if no_mip["by_class"]:
+        lines.append(
+            "  By class: "
+            + ", ".join(
+                f"{semantic}={count:,} ({_gib(no_mip['by_bytes'].get(semantic))} GiB)"
+                for semantic, count in no_mip["by_class"].items()
+            )
+            + "."
+        )
+    exceptions = transform["exceptions"]
+    if exceptions:
+        lines.append("")
+        lines.append("| Exception | Files | GiB |")
+        lines.append("|---|---:|---:|")
+        for code, bucket in exceptions.items():
+            lines.append(f"| `{code}` | {bucket['files']:,} | {_gib(bucket['bytes'])} |")
+    lines.append("")
+    lines.append(
+        "These files stay at their original size in both projections. They are the reason the "
+        "current arithmetic differs from the earlier all-eligible resize estimate."
+    )
+
+    anomalous = transform["anomalous_aspect"]
+    lines.extend(["", "## Anomalous-aspect atlases", ""])
+    if anomalous:
+        lines.append(
+            f"{len(anomalous)} assets exceed the aspect guard of 8:1 and are protected from mip stripping."
+        )
+        lines.append("")
+        lines.append("| Relative path | Dimensions | Mips | Format | Class | MiB |")
+        lines.append("|---|---|---:|---|---|---:|")
+        for item in anomalous:
+            lines.append(
+                f"| `{item['relative_path']}` | {item['width']}x{item['height']} | {item['mipmaps']} | "
+                f"{item['format']} | {item['semantic_class']} | {_mib(item['bytes'])} |"
+            )
+    else:
+        lines.append("No assets exceed the aspect guard.")
+
+    proposal = transform["pinned_encoder_proposal"]
+    lines.extend(["", "## Pinned-encoder proposal (not installed)", ""])
+    if proposal.get("required"):
+        lines.extend(
+            [
+                f"- Asset: `{proposal['relative_path']}` ({proposal['source_width']}x"
+                f"{proposal['source_height']} {proposal['source_format']}, "
+                f"{proposal['source_mipmaps']} mip, {_gib(proposal['source_bytes'])} GiB).",
+                f"- Why: {proposal['reason']}",
+                f"- Proposed resampled target: {proposal['resampled_target_dimensions'][0]}x"
+                f"{proposal['resampled_target_dimensions'][1]} at the 1024 tier.",
+                f"- Proposal: {proposal['proposal']}",
+                "- Status: proposed only. No encoder was installed or executed; no resampling was performed.",
+            ]
+        )
+    else:
+        lines.append(proposal.get("note", "No proposal required."))
+
+    lines.extend(
+        [
+            "",
+            "## Format retention",
+            "",
+            *_format_table(conditional, conservative),
+            "",
+            "BC1/BC2/BC3 are retained because the current target is S3TC-only at the engine/OSG layer.",
+            "No ASTC/ETC2/BC5/BC7 conversion is planned.",
             "",
             "## Budget context (arithmetic only, not a budget certification)",
             "",
             f"- Inventory effective payload (all kinds): {_gib(budget['inventory_effective_payload_bytes'])} GiB.",
-            f"- Loose DDS winners: {_gib(budget['loose_dds_winner_bytes'])} GiB; the remaining effective",
-            f"  payload is {_gib(budget['inventory_effective_payload_bytes'] - budget['loose_dds_winner_bytes'])} GiB.",
-        ]
-    )
-    for tier in summary["tiers"]:
-        projected_payload = budget["projected_effective_payload_bytes"][str(tier)]
-        conservative_payload = budget["conservative_effective_payload_bytes"][str(tier)]
-        lines.append(
-            f"- {tier} tier: all-eligible payload {_gib(projected_payload)} GiB; "
-            f"conservative payload {_gib(conservative_payload)} GiB."
-        )
-    lines.extend(
-        [
-            f"- Planning target: {_gib(budget['planning_target_min_bytes'])}-{_gib(budget['planning_target_max_bytes'])} GiB.",
-            "- Hard cap: measured free space minus the deployment reserve. Free space is not re-read here;",
-            "  these arithmetic results are not evidence that the target budget is met.",
-            "",
-            "## Format retention",
-            "",
-            *_format_table(summary),
-            "",
-            "BC1/BC2/BC3 are retained because the target is S3TC-only at the engine/OSG layer. Converting",
-            "to BC5/BC7/ASTC would break the current Android build, so it is not planned.",
+            f"- Loose DDS winners: {_gib(budget['loose_dds_winner_bytes'])} GiB.",
+            f"- Conditional effective payload at 1024: "
+            f"{_gib(budget['conditional_effective_payload_bytes'][tier])} GiB.",
+            f"- Conservative effective payload at 1024: "
+            f"{_gib(budget['conservative_effective_payload_bytes'][tier])} GiB.",
+            f"- Planning target: {_gib(budget['planning_target_min_bytes'])}-"
+            f"{_gib(budget['planning_target_max_bytes'])} GiB.",
+            "- Hard cap: measured free space minus the deployment reserve. Free space is not re-read",
+            "  here; these arithmetic results are not evidence that the target budget is met.",
             "",
             "## Oversized and special textures",
             "",
             f"- Files above the {oversized['policy_threshold']:,}px policy threshold: {oversized['files']:,} "
             f"({_gib(oversized['bytes'])} GiB).",
-            f"- Files above the assumed {16384:,}px device limit: {len(oversized['exceeding_assumed_device_limit'])}.",
-            f"- Volume textures: {len(summary['volumes'])}.",
+            f"- Files above the assumed {16384:,}px device limit: "
+            f"{len(oversized['exceeding_assumed_device_limit'])}.",
+            f"- Volume textures kept whole: {len(summary['volumes'])}.",
             "",
         ]
     )
@@ -182,11 +258,10 @@ def render_report(result: PlanResult, *, results_dir: Path) -> str:
         )
     if summary["volumes"]:
         lines.append("")
-        lines.append("Volume textures kept whole:")
         for item in summary["volumes"]:
             lines.append(
                 f"- `{item['relative_path']}` {item['width']}x{item['height']}x{item['depth']} "
-                f"{item['format']} ({_gib(item['bytes'])} GiB)"
+                f"{item['format']} ({_gib(item['bytes'])} GiB), kept whole."
             )
     lines.extend(
         [
@@ -213,41 +288,51 @@ def render_report(result: PlanResult, *, results_dir: Path) -> str:
             f"- Actual file larger than model: {model['actual_larger']:,}; smaller: {model['actual_smaller']:,}",
             f"- Largest absolute difference: {_mib(model['max_abs_delta_bytes'])} MiB",
             "",
-            "Top mismatches are reported rather than hidden:",
-            "",
         ]
     )
     if model["top_mismatches"]:
-        lines.append("| Relative path | Actual MiB | Model MiB | Delta bytes | Delta MiB | Dimensions | Mips | Format |")
-        lines.append("|---|---:|---:|---:|---:|---|---:|---|")
+        lines.append("| Relative path | Actual MiB | Model MiB | Delta bytes | Dimensions | Mips | Format |")
+        lines.append("|---|---:|---:|---:|---|---:|---|")
         for item in model["top_mismatches"]:
             lines.append(
                 f"| `{item['relative_path']}` | {_mib(item['actual_bytes'])} | {_mib(item['model_bytes'])} | "
-                f"{item['delta_bytes']:,} | {_mib(item['delta_bytes'])} | "
-                f"{item['width']}x{item['height']}x{item['depth']} | "
+                f"{item['delta_bytes']:,} | {item['width']}x{item['height']}x{item['depth']} | "
                 f"{item['mipmaps']} | {item['format']} |"
             )
     else:
         lines.append("No size-model mismatch.")
-    lines.extend(
-        [
-            "",
-            "## Staging sample validation",
-            "",
-        ]
-    )
+
+    lines.extend(["", "## Staged transform samples", ""])
     sample = summary.get("sample_validation")
     if sample:
         lines.extend(
             [
-                f"- Selected: {sample['selected']} of {sample['requested']} candidates "
-                f"({_gib(sample['bytes'])} GiB) in `{sample['staging_dir']}`",
-                f"- Hash match: {sample['all_hash_match']}; metadata match: {sample['all_metadata_match']}; "
-                f"sources unchanged: {sample['all_sources_unchanged']}; copies removed: {sample['cleanup']}",
+                f"- Selected: {sample['selected']} of {sample['requested']} candidates; "
+                f"emitted {sample['emitted']} ({_gib(sample['bytes_written'])} GiB) in "
+                f"`{sample['staging_dir']}`.",
+                f"- Payload preserved: {sample['all_hash_match']}; header matches plan: "
+                f"{sample['all_metadata_match']}; sources unchanged: {sample['all_sources_unchanged']}; "
+                f"sizes match: {sample['all_size_match']}; semantics preserved: "
+                f"{sample['all_semantics_preserved']}; alpha capability preserved: "
+                f"{sample['all_alpha_preserved']}.",
+                "",
+                "| Asset ID | Relative path | Output | Source MiB | Output MiB | Dropped | Payload SHA-256 |",
+                "|---|---|---|---:|---:|---:|---|",
             ]
         )
+        for item in sample["samples"]:
+            if item.get("decision") != "transform":
+                continue
+            transform_info = item["transform"]
+            lines.append(
+                f"| `{item['asset_id'][:16]}...` | `{item['relative_path']}` | "
+                f"`{Path(item['output_path']).name}` | {_mib(item['source_bytes'])} | "
+                f"{_mib(item['output_bytes'])} | {transform_info['dropped_levels']} | "
+                f"`{item['validation']['output_payload_sha256'][:16]}...` |"
+            )
     else:
-        lines.append("Sample staging was not requested.")
+        lines.append("No transform samples were requested.")
+
     lines.extend(
         [
             "",
@@ -274,28 +359,30 @@ def render_report(result: PlanResult, *, results_dir: Path) -> str:
             "",
             "## Blockers and limitations",
             "",
-            "- Projected bytes are analytical estimates. They are not measured encoder output and must not",
-            "  be reported as measured savings.",
+            "- Projections are arithmetic over validated headers; only the small staged sample was",
+            "  materialised. The full tier has not been executed or measured.",
             "- Effectiveness is path-level from the inventory. Plugin/reference scanning was not performed,",
             "  so projections are upper bounds on what the engine actually loads.",
-            "- BC1/BC2/BC3 retention is provisional pending target device format evidence and integrator approval.",
-            "- GL4ES RGBA8 expansion is a source-level inference for the current Android build; runtime memory",
-            "  must be measured on device before any budget claim.",
+            "- Single-mip and malformed assets cannot be reduced by this transform and stay whole. They are",
+            "  blockers for reaching the tier, not silently removed.",
+            "- Anomalous-aspect atlases are protected; the 2048x16691 normal atlas needs an explicitly",
+            "  approved, pinned external encoder rather than mip stripping. Nothing was installed.",
+            "- BC1/BC2/BC3 retention is provisional pending target format evidence and integrator approval.",
+            "- GL4ES RGBA8 expansion is a source-level inference; device memory is unmeasured.",
             "- Archive texture members stay whole; v1 does not repack BSAs.",
-            "- Non-DDS textures are protected and excluded from projections.",
-            "- Volume, cubemap, array, unknown and special textures are protected. The 16384px assumption",
-            "  is not a device measurement.",
-            "- No source asset was transformed, copied permanently, or written. Only the staging sample was",
-            "  copied temporarily and removed.",
+            "- Device proof remains pending. Prior reviewer context records about 77 GiB free;",
+            "  /sdcard/DCIM and /sdcard/dcim both resolve; the app directory is absent. Re-read free space",
+            "  immediately before any packaging or deployment step.",
+            "- No PC saves, launcher scripts, source assets or phone data were written.",
             "",
         ]
     )
     if result.blockers:
-        lines.append("Recorded blockers:")
+        lines.append(f"Recorded blockers: {len(result.blockers):,}.")
         for blocker in result.blockers[:20]:
             lines.append(f"- `{blocker['code']}`: {blocker['detail']}")
         if len(result.blockers) > 20:
-            lines.append(f"- ... {len(result.blockers) - 20} more")
+            lines.append(f"- ... {len(result.blockers) - 20:,} more in the summary JSON")
     else:
         lines.append("No blockers recorded by this planner.")
     lines.extend(
