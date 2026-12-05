@@ -1,226 +1,215 @@
 from __future__ import annotations
 
-import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from packaging.hashing import sha256_file
-from packaging.transport import (
-    MockAdbTransport,
-    ResumableTransfer,
-    TransferFile,
-    TransferRefused,
-    TransportError,
-    TransportInterrupted,
-    open_transport,
-    validate_serial,
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from transfer_fixtures import (
+    GAME_ROOT,
+    TARGET_ROOT,
+    FakeDevice,
+    rows_from_device,
+    write_payload,
 )
 
-SERIAL = "192.0.2.10:5555"
-SCOPE = "/storage/emulated/0/OpenMW"
+from packaging.adb import AdbRunner, host_argv_length
+from packaging.devices import select
+from packaging.transport import (
+    Capabilities,
+    Transport,
+    TransferRefused,
+    validate_target_under_game_root,
+)
 
 
-def transfer_file(root: Path, name: str, size: int = 1000) -> TransferFile:
-    data = bytes((index * 7) % 256 for index in range(size))
-    path = root / "local" / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-    return TransferFile(
-        local_path=path,
-        remote_relative=f"Textures/{name}",
-        size=size,
-        sha256=sha256_file(path),
+def build(files: dict[str, bytes], *, target: str = TARGET_ROOT):
+    temp = tempfile.TemporaryDirectory()
+    root = Path(temp.name)
+    device = FakeDevice.create(
+        root / "device", dirs=[GAME_ROOT, TARGET_ROOT, f"{GAME_ROOT}/Other"]
     )
+    payload = root / "payload"
+    write_payload(payload, files)
+    return temp, root, device, payload
 
 
-class SelectorTests(unittest.TestCase):
-    def test_explicit_serial_required(self) -> None:
-        for value in ("", "any", "default", "a b"):
-            with self.subTest(value=value), self.assertRaises(TransferRefused):
-                validate_serial(value)
-        self.assertEqual(validate_serial(SERIAL), SERIAL)
-
-    def test_real_transport_is_refused(self) -> None:
-        with self.assertRaises(TransferRefused):
-            open_transport(SERIAL)
-
-    def test_mock_transport_requires_scope(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            transport = open_transport(SERIAL, mock_root=temp, capacity_bytes=10_000)
-            self.assertIsInstance(transport, MockAdbTransport)
-
-    def test_transfer_requires_configured_game_root(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            transport = open_transport(SERIAL, mock_root=temp, capacity_bytes=10_000)
-            with self.assertRaises(TransferRefused):
-                ResumableTransfer(transport, Path(temp) / "journal.json", SCOPE)
-
-    def test_transfer_scope_must_equal_configured_game_root(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            transport = open_transport(SERIAL, mock_root=temp, capacity_bytes=10_000)
-            with self.assertRaises(TransferRefused):
-                ResumableTransfer(
-                    transport,
-                    Path(temp) / "journal.json",
-                    SCOPE,
-                    game_root="/storage/emulated/0/OtherGame",
-                )
-
-    def test_configured_game_root_is_normalized(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            transport = open_transport(SERIAL, mock_root=temp, capacity_bytes=10_000)
-            transfer = ResumableTransfer(
-                transport,
-                Path(temp) / "journal.json",
-                SCOPE + "/",
-                game_root=SCOPE,
+class TransportTests(unittest.TestCase):
+    def _transport(self, device: FakeDevice, *, budget=None) -> Transport:
+        row = select(rows_from_device(device), serial="R5CT1234ABC")
+        runner = device.runner(transport_id=row.transport_id)
+        if budget is not None:
+            runner = AdbRunner(
+                device.command,
+                transport_id=row.transport_id,
+                budget=budget,
+                env=device.environment(),
             )
-            self.assertEqual(transfer.scope, SCOPE)
-            self.assertEqual(transfer.game_root, SCOPE)
+        return Transport(runner, row, TARGET_ROOT)
 
-
-class TransferTests(unittest.TestCase):
-    def _transfer(self, tmp: Path, capacity: int = 100_000) -> ResumableTransfer:
-        transport = open_transport(SERIAL, mock_root=tmp / "device", capacity_bytes=capacity)
-        return ResumableTransfer(
-            transport,
-            tmp / "journal.json",
-            SCOPE,
-            game_root=SCOPE,
-            chunk_size=256,
+    def test_roundtrip_with_spaces_and_unicode(self) -> None:
+        files = {
+            "Data Files/Ünïcode folder/naïve файл.txt": "héllo".encode("utf-8"),
+            "mod-0001/spaced name.bin": bytes(range(64)),
+        }
+        temp, root, device, payload = build(files)
+        self.addCleanup(temp.cleanup)
+        transport = self._transport(device)
+        transport.ensure_dirs([transport.remote_path("Data Files/Ünïcode folder")])
+        transport.ensure_dirs([transport.remote_path("mod-0001")])
+        transport.push(
+            [payload / "Data Files/Ünïcode folder/naïve файл.txt"],
+            transport.remote_path("Data Files/Ünïcode folder"),
         )
-
-    def test_full_push_and_readback(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            tmp = Path(temp)
-            item = transfer_file(tmp, "a.bin")
-            transfer = self._transfer(tmp)
-            result = transfer.push([item])
-            self.assertEqual(len(result.completed), 1)
-            self.assertEqual(result.bytes_pushed, item.size)
-            with open(item.local_path, "rb") as stream:
-                expected = stream.read()
-            remote = tmp / "device" / SCOPE.lstrip("/") / item.remote_relative
-            self.assertEqual(remote.read_bytes(), expected)
-
-    def test_completed_file_is_skipped_on_resume(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            tmp = Path(temp)
-            item = transfer_file(tmp, "a.bin")
-            transfer = self._transfer(tmp)
-            transfer.push([item])
-            second = transfer.push([item])
-            self.assertEqual(second.skipped, [f"{SCOPE}/Textures/a.bin"])
-            self.assertEqual(second.bytes_pushed, 0)
-
-    def test_interruption_then_resume(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            tmp = Path(temp)
-            item = transfer_file(tmp, "a.bin")
-            transfer = self._transfer(tmp)
-            transfer.transport.fail_after_bytes = 300
-            with self.assertRaises(TransportInterrupted):
-                transfer.push([item])
-            journal = json.loads((tmp / "journal.json").read_text(encoding="utf-8"))
-            remote_key = f"{SCOPE}/Textures/a.bin"
-            self.assertFalse(journal["files"][remote_key]["completed"])
-            first_bytes = transfer.transport.stat_size(remote_key)
-            self.assertGreater(first_bytes, 0)
-            transfer.transport.fail_after_bytes = None
-            result = transfer.push([item])
-            self.assertEqual(len(result.completed), 1)
-            self.assertLess(result.bytes_pushed, item.size)
+        transport.push(
+            [payload / "mod-0001/spaced name.bin"], transport.remote_path("mod-0001")
+        )
+        listed = transport.list_files(TARGET_ROOT, expected_files=2)
+        expected = {transport.remote_path(relative) for relative in files}
+        self.assertEqual(set(listed), expected)
+        sizes = transport.stat_sizes(listed)
+        for relative, data in files.items():
+            self.assertEqual(sizes[transport.remote_path(relative)], len(data))
+        hashes = transport.sha256_many(listed)
+        for relative, data in files.items():
             self.assertEqual(
-                transfer.transport.sha256(remote_key).lower(), item.sha256.lower()
+                hashes[transport.remote_path(relative)],
+                __import__("hashlib").sha256(data).hexdigest(),
             )
+        pulled = root / "pulled.bin"
+        transport.pull(transport.remote_path("mod-0001/spaced name.bin"), pulled)
+        self.assertEqual(pulled.read_bytes(), files["mod-0001/spaced name.bin"])
 
-    def test_unowned_partial_file_is_not_overwritten(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            tmp = Path(temp)
-            item = transfer_file(tmp, "a.bin")
-            transfer = self._transfer(tmp)
-            remote = tmp / "device" / SCOPE.lstrip("/") / item.remote_relative
-            remote.parent.mkdir(parents=True, exist_ok=True)
-            remote.write_bytes(b"someone-elses-data")
-            with self.assertRaises(TransferRefused):
-                transfer.push([item])
-            self.assertEqual(remote.read_bytes(), b"someone-elses-data")
+    def test_outside_target_is_refused(self) -> None:
+        temp, root, device, payload = build({"a.bin": b"a"})
+        self.addCleanup(temp.cleanup)
+        transport = self._transport(device)
+        with self.assertRaises(TransferRefused):
+            transport.push([payload / "a.bin"], f"{GAME_ROOT}/Other")
+        with self.assertRaises(TransferRefused):
+            transport.delete_many([f"{GAME_ROOT}/Other/a.bin"])
+        with self.assertRaises(TransferRefused):
+            transport.mkdir(f"{GAME_ROOT}/Other/new")
+        with self.assertRaises(TransferRefused):
+            transport.remote_path("../escape.bin")
 
-    def test_owned_partial_with_wrong_prefix_restarts(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            tmp = Path(temp)
-            item = transfer_file(tmp, "a.bin")
-            transfer = self._transfer(tmp)
-            transfer.transport.fail_after_bytes = 300
-            with self.assertRaises(TransportInterrupted):
-                transfer.push([item])
-            remote_key = f"{SCOPE}/Textures/a.bin"
-            remote = tmp / "device" / SCOPE.lstrip("/") / item.remote_relative
-            partial_size = remote.stat().st_size
-            remote.write_bytes(b"\x00" * partial_size)
-            transfer.transport.fail_after_bytes = None
-            result = transfer.push([item])
-            self.assertEqual(len(result.completed), 1)
-            self.assertEqual(
-                transfer.transport.sha256(remote_key).lower(), item.sha256.lower()
-            )
+    def test_absolute_remote_path_limit(self) -> None:
+        temp, root, device, payload = build({"a.bin": b"a"})
+        self.addCleanup(temp.cleanup)
+        transport = self._transport(device)
+        relative = "/".join(["a" * 253 for _ in range(16)])
+        with self.assertRaises(TransferRefused) as context:
+            transport.remote_path(relative)
+        self.assertEqual(context.exception.code, "remote_path_too_long")
 
-    def test_scope_escape_is_refused(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            tmp = Path(temp)
-            transfer = self._transfer(tmp)
-            item = TransferFile(
-                local_path=transfer_file(tmp, "a.bin").local_path,
-                remote_relative="../escape.bin",
-                size=1000,
-                sha256="0" * 64,
-            )
-            with self.assertRaises(TransferRefused):
-                transfer.push([item])
+    def test_target_must_be_below_game_root(self) -> None:
+        with self.assertRaises(TransferRefused):
+            validate_target_under_game_root(GAME_ROOT, GAME_ROOT)
+        with self.assertRaises(TransferRefused):
+            validate_target_under_game_root("/storage/emulated/0/Elsewhere", GAME_ROOT)
 
-    def test_insufficient_device_space_is_refused(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            tmp = Path(temp)
-            item = transfer_file(tmp, "a.bin", size=1000)
-            transfer = self._transfer(tmp, capacity=500)
-            with self.assertRaises(TransferRefused):
-                transfer.push([item])
+    def test_push_chunks_under_the_host_argv_budget(self) -> None:
+        files = {
+            f"Data Files/{'n' * 90}{index}.bin": b"x" * 10 for index in range(8)
+        }
+        temp, root, device, payload = build(files)
+        self.addCleanup(temp.cleanup)
+        from packaging.adb import ArgvBudget
 
-    def test_readback_mismatch_is_detected_and_not_marked_complete(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            tmp = Path(temp)
-            item = transfer_file(tmp, "a.bin")
-            transfer = self._transfer(tmp)
-            original = transfer.transport.sha256
-            transfer.transport.sha256 = lambda remote: "0" * 64  # type: ignore[method-assign]
-            with self.assertRaises(TransportError):
-                transfer.push([item])
-            journal = json.loads((tmp / "journal.json").read_text(encoding="utf-8"))
-            remote_key = f"{SCOPE}/Textures/a.bin"
-            self.assertFalse(journal["files"][remote_key]["completed"])
-            transfer.transport.sha256 = original  # type: ignore[method-assign]
-            result = transfer.push([item])
-            self.assertEqual(len(result.completed), 1)
+        budget = ArgvBudget(host_chars=1_000, device_bytes=4_096)
+        transport = self._transport(device, budget=budget)
+        transport.ensure_dirs([transport.remote_path("Data Files")])
+        transport.push(
+            [payload / relative for relative in files], transport.remote_path("Data Files")
+        )
+        pushes = [
+            call for call in device.calls() if call["argv"][:1] == ["-t"] and "push" in call["argv"]
+        ]
+        self.assertGreater(len(pushes), 1)
+        for call in pushes:
+            self.assertLessEqual(host_argv_length(call["argv"]), budget.host_chars)
+        self.assertEqual(len(device.files()), len(files))
 
-    def test_journal_for_another_device_is_refused(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            tmp = Path(temp)
-            item = transfer_file(tmp, "a.bin")
-            transfer = self._transfer(tmp)
-            (tmp / "journal.json").write_text(
-                json.dumps(
-                    {
-                        "schema": "packaging-transfer-1",
-                        "serial": "OTHER",
-                        "scope": SCOPE,
-                        "files": {},
-                    }
-                ),
-                encoding="utf-8",
-            )
-            with self.assertRaises(TransferRefused):
-                transfer.push([item])
+    def test_file_lists_go_through_stdin(self) -> None:
+        files = {f"mod-0001/f{index:03d}.bin": b"y" for index in range(40)}
+        temp, root, device, payload = build(files)
+        self.addCleanup(temp.cleanup)
+        transport = self._transport(device)
+        transport.ensure_dirs([transport.remote_path("mod-0001")])
+        transport.push(
+            [payload / relative for relative in files], transport.remote_path("mod-0001")
+        )
+        device.reset_log()
+        paths = [transport.remote_path(relative) for relative in files]
+        transport.stat_sizes(paths)
+        calls = device.calls()
+        self.assertTrue(calls)
+        for call in calls:
+            if "xargs" in call.get("script", ""):
+                self.assertGreater(call["stdin_bytes"], 0)
+                self.assertNotIn(paths[0], call["argv"])
+
+    def test_free_space_and_probe(self) -> None:
+        temp, root, device, payload = build({"a.bin": b"a"})
+        self.addCleanup(temp.cleanup)
+        device.update(free_bytes=123 * 4096)
+        transport = self._transport(device)
+        self.assertEqual(transport.free_bytes(GAME_ROOT), 123 * 4096)
+        capabilities = transport.probe(probe_dir=GAME_ROOT)
+        self.assertIsInstance(capabilities, Capabilities)
+        self.assertTrue(capabilities.stat_size)
+        self.assertTrue(capabilities.find_print0)
+        self.assertTrue(capabilities.xargs)
+        self.assertTrue(capabilities.sha256sum)
+        self.assertEqual(capabilities.missing(require_hash=True), [])
+
+    def test_missing_toolbox_blocks_hashes(self) -> None:
+        temp, root, device, payload = build({"a.bin": b"a"})
+        self.addCleanup(temp.cleanup)
+        transport = self._transport(device)
+        caps = Capabilities(
+            stat_size=True, stat_filesystem=True, find_print0=True, xargs=True, sha256sum=False
+        )
+        transport._capabilities = caps
+        with self.assertRaises(TransferRefused) as context:
+            transport.capabilities(require_hash=True)
+        self.assertEqual(context.exception.code, "device_toolbox_incomplete")
+
+    def test_listing_record_cap(self) -> None:
+        files = {f"mod-0001/f{index}.bin": b"z" for index in range(3)}
+        temp, root, device, payload = build(files)
+        self.addCleanup(temp.cleanup)
+        transport = self._transport(device)
+        transport.ensure_dirs([transport.remote_path("mod-0001")])
+        transport.push(
+            [payload / relative for relative in files], transport.remote_path("mod-0001")
+        )
+        with self.assertRaises(TransferRefused) as context:
+            transport.list_files(TARGET_ROOT, max_records=1)
+        self.assertEqual(context.exception.code, "remote_listing_too_large")
+
+    def test_route_mismatch_is_refused(self) -> None:
+        temp, root, device, payload = build({"a.bin": b"a"})
+        self.addCleanup(temp.cleanup)
+        row = select(rows_from_device(device), serial="R5CT1234ABC")
+        with self.assertRaises(TransferRefused) as context:
+            Transport(device.runner(transport_id="2"), row, TARGET_ROOT)
+        self.assertEqual(context.exception.code, "route_mismatch")
+
+    def test_delete_many_removes_only_listed_files(self) -> None:
+        files = {"mod-0001/a.bin": b"a", "mod-0001/b.bin": b"b"}
+        temp, root, device, payload = build(files)
+        self.addCleanup(temp.cleanup)
+        transport = self._transport(device)
+        transport.ensure_dirs([transport.remote_path("mod-0001")])
+        transport.push(
+            [payload / relative for relative in files], transport.remote_path("mod-0001")
+        )
+        transport.delete_many([transport.remote_path("mod-0001/a.bin")])
+        remaining = set(device.files())
+        self.assertEqual(remaining, {transport.remote_path("mod-0001/b.bin")})
 
 
 if __name__ == "__main__":

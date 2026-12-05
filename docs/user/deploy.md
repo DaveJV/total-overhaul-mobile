@@ -1,0 +1,208 @@
+# USB and wireless deployment
+
+USB and wireless are first-class, equally supported routes through the same implementation. Features are not disabled or ranked by route. The route label changes in reports; the deployment behavior does not.
+
+This equality is a code and synthetic-test claim. No device has been transferred through the new ADB backend during development. The reference result predates the new backend, and its transfer route is not recorded in the repository evidence. Unless a separate read-only device smoke is recorded, release notes must say the real backend has only been tested against a fake ADB fixture. See [limitations](limitations.md).
+
+## What is the same on both routes
+
+- Explicit device selection. There is no default device.
+- Device identity grouping and stale-journal rejection.
+- Fresh free-space checks before the first batch, periodically during transfer, and on resume.
+- Manifest-backed batches bounded by file count, bytes, and encoded command-line length.
+- A persistent journal with `planned`, `pushed`, and `verified` states.
+- The same target ownership marker and replacement rules.
+- The same default and opt-in verification levels.
+- The same progress, cancellation, and finalization behavior.
+- No silent route switching.
+
+## Before you deploy
+
+1. Complete a build-only run and keep its output directory unchanged. See [build](build.md).
+2. Install or update user-supplied platform-tools. Check `adb version`; the minimum is 30.0.0 because `adb pair` is required for wireless pairing. The reference host uses 37.0.3.
+3. Choose the target game root. The tool writes to a new scoped installation directory and claims it with `<target>/.tom-install.json`.
+4. Measure the phone's free space immediately before deployment. The hard cap is that value minus the configured reserve; the default reserve is 10 GiB.
+5. Decide whether you need the default `sizes` verification or the opt-in `full` SHA-256 readback. The exact deploy-config key for the level is supplied by the integrated `config.example.toml`; only the two levels `sizes` and `full` are part of the alpha interface.
+6. Close anything that writes to the same target. Do not point the deploy at your saves or at unrelated phone data.
+
+For the reviewed interface, the deploy command is:
+
+```text
+tom deploy --serial <adb-serial-or-host:port>
+```
+
+The `deploy` command and serial-based selection are reviewed. The exact selector flags for choosing between two routes, and the placement of global options, are provisional until integration. Do not assume a default route or a default device.
+
+## Authorize USB debugging
+
+1. On the phone, open Settings, About phone, and tap the build number seven times to enable Developer options if it is not already enabled.
+2. Open Developer options and turn on USB debugging.
+3. Connect a data-capable USB cable. A charge-only cable will not enumerate.
+4. On the phone, accept the RSA fingerprint prompt for this computer. If you do not see it, unplug and reconnect the cable and check the notification shade.
+5. Run `adb devices -l`. The row must be in the `device` state, not `unauthorized` or `offline`.
+
+The tool does not enable debugging for you and does not bypass the authorization prompt. If the row is `unauthorized`, accept the prompt on the phone and check again. If it is `offline`, reconnect the cable or restart the local adb server, then check again.
+
+## Pair and connect wireless debugging
+
+Wireless debugging is an Android 11 or newer feature. The phone and the host must be able to reach each other on the same network for the session.
+
+1. On the phone, open Developer options and turn on Wireless debugging.
+2. Choose "Pair device with pairing code". The phone shows an IP address, a pairing port, and a six-digit code.
+3. On the host, run:
+
+   ```text
+   adb pair <ip>:<pairing-port>
+   ```
+
+   Enter the six-digit code at the adb prompt. The code goes to adb, not to this tool.
+4. Return to the Wireless debugging screen and note the connect IP address and port. The connect port is usually different from the pairing port.
+5. Run:
+
+   ```text
+   adb connect <ip>:<connect-port>
+   ```
+
+6. Run `adb devices -l` and confirm the wireless row is in the `device` state.
+
+The pairing code and the ports change. A new pairing or a reconnect can assign a new `ip:port` for the same phone. The tool deliberately does not accept, log, or persist a pairing code. It expects you to run `adb pair` and `adb connect` yourself so no secret enters the tool, its logs, or its journal.
+
+If pairing fails, confirm that both devices are on the same network, that the pairing dialog has not expired, and that the host firewall allows the local adb connection.
+
+## Select one device
+
+Discovery reads `adb devices -l` and groups rows by device identity, not by the adb serial. A phone attached by USB while wireless debugging is on appears as two rows. The tool reports the duplication and requires you to pick one row. It does not merge them and does not pick the first row.
+
+Selection refuses, with a distinct result for each case:
+
+- missing device
+- unauthorized device
+- offline device
+- ambiguous serial
+- unknown route
+- the same identity visible on two routes
+
+The adb serial and `transport_id` are routing values. Within a session the tool passes an explicit transport, and it strips `ANDROID_SERIAL` from the child environment so an inherited value cannot choose a different phone.
+
+If the selected route drops, the tool stops. Resume needs an explicit re-selection. Any route to the same identity is acceptable, but the tool never switches routes silently.
+
+Device identity is read through the shell from `ro.serialno`, `ro.build.fingerprint`, and `ro.product.model`, then reduced to a digest. If `ro.serialno` is unreadable, the tool refuses rather than guessing. The exact fallback when a device cannot expose a stable identity is an owner decision recorded by the integrator.
+
+## Preflight
+
+Before pushing, the deploy rechecks:
+
+- The selected device identity.
+- The target ownership marker.
+- Fresh free space on the target parent, read with the device's own filesystem reporting because `/storage/emulated` is FUSE.
+- That the recorded journal, if any, belongs to this payload digest, target, and identity digest.
+
+Target app and build compatibility is established by the build's compatibility stage and carried in the plan. A missing or mismatched payload digest, a stale journal, a different identity, or insufficient space blocks the deploy before any batch is pushed.
+
+## Target ownership and replacement
+
+The tool creates a new scoped installation directory under the game root you choose and writes the marker first:
+
+```text
+<target>/.tom-install.json
+```
+
+The marker schema is `tom-install-1` and records:
+
+- install id
+- payload digest
+- identity digest
+- state: `incomplete` or `complete`
+
+Rules:
+
+- A pre-existing non-empty directory without this marker is refused.
+- A directory with a marker for a different payload is a recognized installation. It is refused unless you pass `--replace-recognized` and confirm the replacement.
+- The tool never deletes outside its own incomplete target.
+- The tool never touches saves or unrelated data.
+- A recognized replacement is explicit. It is not inferred from a matching folder name.
+
+`--replace-recognized` is part of the reviewed alpha interface. The confirmation prompt is required; do not automate around it.
+
+## Batches, journal, and resume
+
+Batches are bounded by file count, bytes, and the encoded length of the command on both the host and the device. Host command lines stay under the Windows limit of 32,767 UTF-16 units, with a reviewed default host budget of 30,000 characters. The device shell command budget defaults to 4096 bytes and is configurable. Device file lists go through stdin rather than a giant argv. Listing is NUL-safe, uses bounded records, caps the record count at the expected count plus a margin, and applies per-command timeouts scaled by bytes. Spaces and Unicode paths round-trip.
+
+The journal lives at:
+
+```text
+<out>/transfer/<sha256(payload_digest|target|identity_digest)[:16]>/journal.json
+```
+
+Each batch moves through `planned`, then `pushed` (adb exited 0), then `verified` (the listed sizes match). On resume:
+
+- The identity, target marker, and fresh free space are checked again.
+- Every file in a batch that is not `verified` is deleted from the owned target and pushed again.
+- A same-size file is never trusted without a `verified` journal entry.
+- A journal for a different payload digest or target is not used.
+- Previously verified batches are not re-pushed.
+
+Cancellation with Ctrl+C leaves the current batch un-verified and the journal consistent. Rerun the same command to resume.
+
+## Verification levels
+
+| Level | What is checked | Limits |
+|---|---|---|
+| `sizes` (default) | Transfer exit status, exact path coverage against the final manifest, and sizes. Missing, extra, and size-mismatched files block finalization. No duplicate full hashing. | Same-size corruption cannot be excluded. |
+| `full` (opt-in) | Device `sha256sum` in bounded batches, compared with the final-manifest hashes. No local re-hash. | Slower; still does not prove runtime success. |
+
+Always, regardless of level: the generated config files and the installation marker are pulled back to the host and hashed.
+
+A successful transfer result has three separate fields:
+
+1. Transfer completion.
+2. Verification level achieved.
+3. Runtime verification: "not verified" unless a device runtime check was actually performed.
+
+Do not collapse these into a single "verified" claim.
+
+## Progress and cancellation
+
+Progress reports files and bytes, done and total, per batch. Cancellation stops at a batch boundary and leaves the journal consistent. The tool does not use long sleep polling and does not run an unbounded `find -exec`.
+
+## Finalization
+
+After all batches verify, the tool writes the marker with state `complete` using a temporary file and a rename, then emits the generated config and the exact launcher instructions. The deploy report prints:
+
+- The selected route and identity.
+- The scoped target folder.
+- The payload digest.
+- The verification level achieved.
+- The exact game folder and command line for the launcher.
+- "Runtime not verified" as a separate field.
+
+The launcher setup is in [launcher](launcher.md).
+
+## Recovery
+
+| Situation | What to do |
+|---|---|
+| USB cable unplugged or adb reports `offline` mid-batch | Reconnect, confirm the phone authorizes the host, select the device again, and rerun the same deploy. The interrupted batch is un-verified and is deleted and re-pushed. |
+| Wireless route drops | The tool stops. Re-run `adb connect` for the current address, select the phone again, and rerun. The same identity resumes. |
+| Wireless reconnect gives a new `ip:port` | Use the new address. The journal is keyed by identity, not by the old serial, so the same phone resumes. |
+| A different phone appears at a reused `ip:port` | The identity digest does not match. The tool refuses the journal and the selection. Do not force it. |
+| Same-size file after an interruption | It is re-pushed unless it has a `verified` journal entry. |
+| Free space shrank since the last run | Preflight or the periodic check blocks before the next batch. Free space or choose a new target. |
+| Deploy cancelled with Ctrl+C | Rerun the same command. The current batch is redone; verified batches are kept. |
+| Pre-existing non-empty target without a marker | Refused. Choose a new target or move the unrelated data yourself. |
+| Recognized installation with a different payload | Refused unless you pass `--replace-recognized` and confirm. |
+| New build with a new payload digest | The old journal and marker do not match. Deploy the new build to a new scoped target or use the explicit recognized-replacement path. |
+| Phone identity cannot be read | Refused. Do not proceed on a guessed identity. |
+
+## Safety boundaries
+
+- ADB is a transport, not permission to bypass Android storage controls.
+- The tool never deletes saves, unrelated folders, or data outside its own incomplete target.
+- The tool never persists a pairing secret and never logs one.
+- The tool never auto-enables debugging, guesses a device, or switches routes silently.
+- Replacement of a recognized installation always needs explicit consent.
+- Do not run deployment tests against a real phone or real payload. Use fixtures and dispose of them.
+
+## After deployment
+
+Set up the launcher with the exact game folder and command line in [launcher](launcher.md). Then read [limitations](limitations.md). A completed transfer, even a full SHA-256 readback, is not evidence that the game runs correctly.

@@ -746,9 +746,12 @@ def build_plan(request: PlanRequest) -> StagingPlan:
     if request.verify_hashes not in HASH_MODES:
         raise ValueError(f"verify_hashes must be one of {HASH_MODES}")
 
+    # Build-only planning does not need a device.  An empty serial is a local
+    # build; a non-empty serial is validated when it is supplied.
+    serial = (request.device_serial or "").strip()
     plan = StagingPlan(
         generated_at=request.generated_at or _now(),
-        device_serial=request.device_serial,
+        device_serial=serial,
     )
     plan.limitations.extend(
         [
@@ -784,9 +787,10 @@ def build_plan(request: PlanRequest) -> StagingPlan:
         ]
     )
 
-    serial_problem = _serial_problem(request.device_serial)
-    if serial_problem:
-        _add_blocker(plan, "device_serial_invalid", serial_problem)
+    if serial:
+        serial_problem = _serial_problem(serial)
+        if serial_problem:
+            _add_blocker(plan, "device_serial_invalid", serial_problem)
 
     dataset = load_manifest(request.manifest_path)
     if dataset.errors:
