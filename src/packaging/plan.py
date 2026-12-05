@@ -1,0 +1,739 @@
+"""Build a dry-run staging plan from a manifest and explicit policy inputs.
+
+Planning reads source metadata and, optionally, hashes.  It never writes,
+copies or removes anything.  Every unresolved policy question becomes a
+blocker; a plan with blockers still renders for diagnosis but cannot be staged.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .budget import BudgetPolicy, evaluate_budget
+from .collisions import (
+    FS_UNKNOWN,
+    check_target_collisions,
+    collision_blockers,
+)
+from .gates import (
+    CompatibilityClearance,
+    TargetFilesystem,
+    compatibility_blockers,
+    target_filesystem_blockers,
+)
+from .hashing import HashCoverage, check_file, sha256_file
+from .manifest import ManifestDataset, ManifestRecord, load_manifest
+from .model import PlanEntry, StagingPlan
+from .omissions import AuthorizationBook
+from .order import OrderSpec, resolve_order
+from .safepaths import UnsafePath, resolve_under, validate_target_path
+
+HASH_MODES = ("none", "manifest", "all")
+
+
+@dataclass
+class PlanRequest:
+    manifest_path: Path
+    order_path: Path
+    device_serial: str
+    policy: BudgetPolicy = field(default_factory=BudgetPolicy)
+    target_filesystem: TargetFilesystem = field(default_factory=TargetFilesystem.unknown)
+    compatibility: CompatibilityClearance | None = None
+    authorizations: AuthorizationBook = field(default_factory=AuthorizationBook.empty)
+    transform_root: Path | None = None
+    allow_absolute_transform_outputs: bool = False
+    verify_hashes: str = "manifest"
+    overhead_bytes: int = 0
+    generated_at: str = ""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _serial_problem(serial: str) -> str | None:
+    if not serial or not serial.strip():
+        return "device serial is empty; an explicit serial is required"
+    if serial.strip().lower() in {"any", "default", "*", "0"}:
+        return f"device serial {serial!r} is not explicit"
+    if any(char.isspace() for char in serial):
+        return f"device serial {serial!r} contains whitespace"
+    return None
+
+
+def _add_blocker(plan: StagingPlan, code: str, detail: str, samples: object = ()) -> None:
+    plan.add_blocker(code, detail, samples)
+
+
+def _check_source(
+    plan: StagingPlan,
+    *,
+    path: str | Path,
+    expected_bytes: int | None,
+    label: str,
+    missing_code: str = "source_missing",
+    size_code: str = "source_size_mismatch",
+) -> bool:
+    target = Path(path)
+    try:
+        stat = target.stat()
+    except OSError as exc:
+        _add_blocker(plan, missing_code, f"{label}: {exc}", [str(path)])
+        return False
+    if not target.is_file():
+        _add_blocker(plan, missing_code, f"{label}: not a regular file", [str(path)])
+        return False
+    if expected_bytes is not None and stat.st_size != expected_bytes:
+        _add_blocker(
+            plan,
+            size_code,
+            f"{label}: expected {expected_bytes} bytes, found {stat.st_size}",
+            [str(path)],
+        )
+        return False
+    return True
+
+
+def _container_entries(
+    dataset: ManifestDataset,
+    plan: StagingPlan,
+    resolved_archive_order: list[dict[str, Any]],
+) -> list[PlanEntry]:
+    ordered: list[ManifestRecord] = []
+    seen: set[str] = set()
+    for item in resolved_archive_order:
+        record = dataset.by_asset_id.get(item["asset_id"])
+        if record is not None and record.asset_id not in seen:
+            ordered.append(record)
+            seen.add(record.asset_id)
+    for record in sorted(
+        dataset.canonical_containers(),
+        key=lambda item: (item.layer_index, item.relative_path),
+    ):
+        if record.asset_id not in seen:
+            ordered.append(record)
+            seen.add(record.asset_id)
+
+    entries: list[PlanEntry] = []
+    for record in ordered:
+        try:
+            target = validate_target_path(record.relative_path)
+        except UnsafePath as exc:
+            _add_blocker(
+                plan,
+                "unsafe_target_path",
+                f"archive container path is unsafe: {exc}",
+                [record.relative_path],
+            )
+            continue
+        if record.decision == "omit":
+            _add_blocker(
+                plan,
+                "archive_omission_forbidden",
+                f"whole archive {record.relative_path!r} may not be omitted in v1",
+                [record.relative_path],
+            )
+        _check_source(
+            plan,
+            path=record.source_path,
+            expected_bytes=record.bytes,
+            label=f"archive container {record.relative_path!r}",
+        )
+        entries.append(
+            PlanEntry(
+                asset_ids=(
+                    record.asset_id,
+                    *dataset.container_aliases().get(record.asset_id, ()),
+                ),
+                role="container",
+                relative_path=record.relative_path,
+                output_path=target,
+                source_path=record.source_path,
+                origin_source_path=record.source_path,
+                kind="archive",
+                bytes=record.bytes,
+                sha256=record.sha256,
+                decision="keep",
+                effective=None,
+                layer_index=record.layer_index,
+                copy_mode="container-copy",
+                note="whole BSA copied byte-for-byte; member bytes are logical only",
+            )
+        )
+    return entries
+
+
+def _transform_source(
+    record: ManifestRecord, request: PlanRequest, plan: StagingPlan
+) -> Path | None:
+    if not record.output_path:
+        _add_blocker(
+            plan,
+            "transform_output_incomplete",
+            f"transform row {record.relative_path!r} has no output_path",
+            [record.relative_path],
+        )
+        return None
+    declaration = record.output_path
+    candidate = Path(declaration)
+    is_absolute = candidate.is_absolute() or (
+        len(declaration) >= 2 and declaration[1] == ":"
+    )
+    if is_absolute:
+        if not request.allow_absolute_transform_outputs:
+            _add_blocker(
+                plan,
+                "transform_output_absolute",
+                (
+                    f"transform row {record.relative_path!r} declares an absolute "
+                    "output path; supply transform_root and a relative output, or "
+                    "explicitly allow absolute outputs"
+                ),
+                [declaration],
+            )
+            return None
+        return candidate
+    if request.transform_root is None:
+        _add_blocker(
+            plan,
+            "transform_root_missing",
+            f"transform row {record.relative_path!r} needs a transform_root",
+            [declaration],
+        )
+        return None
+    try:
+        return resolve_under(request.transform_root, declaration)
+    except (UnsafePath, OSError) as exc:
+        _add_blocker(
+            plan,
+            "transform_output_unsafe",
+            f"transform output path is unsafe: {exc}",
+            [declaration],
+        )
+        return None
+
+
+def _loose_entries(
+    dataset: ManifestDataset,
+    request: PlanRequest,
+    plan: StagingPlan,
+    required_asset_ids: set[str],
+) -> list[PlanEntry]:
+    entries: list[PlanEntry] = []
+    shadowed = 0
+    for record in dataset.loose_records():
+        if record.effective is False:
+            shadowed += 1
+
+        # Whole-archive members are never staged loose and never transformed.
+        if record.decision == "unresolved":
+            _add_blocker(
+                plan,
+                "unresolved_decision",
+                (
+                    f"row {record.relative_path!r} is unresolved "
+                    f"(layer {record.layer_index}); packaging refuses it"
+                ),
+                [record.source_path],
+            )
+            continue
+
+        if record.decision == "omit":
+            if record.effective is True:
+                _add_blocker(
+                    plan,
+                    "omit_effective_winner",
+                    (
+                        f"row {record.relative_path!r} is an effective winner and "
+                        "cannot be omitted"
+                    ),
+                    [record.source_path],
+                )
+                # Retain the winner; a refused omission must not silently drop it.
+            elif record.asset_id in required_asset_ids:
+                _add_blocker(
+                    plan,
+                    "omit_required_plugin",
+                    (
+                        f"row {record.relative_path!r} is a required content or "
+                        "groundcover plugin and cannot be omitted"
+                    ),
+                    [record.relative_path],
+                )
+            else:
+                authorization = request.authorizations.get(record.asset_id)
+                if authorization is None:
+                    _add_blocker(
+                        plan,
+                        "omission_unauthorized",
+                        (
+                            f"row {record.relative_path!r} requests omission but has "
+                            "no authorization record"
+                        ),
+                        [record.asset_id],
+                    )
+                elif not authorization.complete:
+                    _add_blocker(
+                        plan,
+                        "omission_evidence_incomplete",
+                        (
+                            f"omission of {record.relative_path!r} is missing: "
+                            + ", ".join(authorization.missing())
+                        ),
+                        [record.asset_id],
+                    )
+                else:
+                    plan.omissions.append(
+                        {
+                            "asset_id": record.asset_id,
+                            "relative_path": record.relative_path,
+                            "layer_index": record.layer_index,
+                            "bytes": record.bytes,
+                            "reason": authorization.reason,
+                            "approved_by": authorization.approved_by,
+                            "evidence_source": authorization.evidence_source,
+                        }
+                    )
+                    continue
+            # A refused omission is retained below.
+
+        try:
+            target = validate_target_path(record.relative_path)
+            output_target = target
+        except UnsafePath as exc:
+            _add_blocker(
+                plan,
+                "unsafe_target_path",
+                f"row {record.relative_path!r} is unsafe: {exc}",
+                [record.relative_path],
+            )
+            continue
+
+        if record.decision == "transform":
+            source = _transform_source(record, request, plan)
+            if source is None:
+                continue
+            if record.output_bytes is None or record.output_sha256 is None:
+                _add_blocker(
+                    plan,
+                    "transform_output_incomplete",
+                    (
+                        f"transform row {record.relative_path!r} must declare "
+                        "output_bytes and output_sha256"
+                    ),
+                    [record.relative_path],
+                )
+                continue
+            if not _check_source(
+                plan,
+                path=source,
+                expected_bytes=record.output_bytes,
+                label=f"transform output for {record.relative_path!r}",
+                missing_code="transform_output_missing",
+                size_code="transform_output_size_mismatch",
+            ):
+                continue
+            entry = PlanEntry(
+                asset_ids=(record.asset_id,),
+                role="loose",
+                relative_path=target,
+                output_path=output_target,
+                source_path=str(source),
+                origin_source_path=record.source_path,
+                kind=record.kind,
+                bytes=record.output_bytes,
+                sha256=record.output_sha256,
+                decision="transform",
+                effective=record.effective,
+                layer_index=record.layer_index,
+                copy_mode="transform-copy",
+                note="independent copy of the transformed output",
+            )
+        else:
+            if not _check_source(
+                plan,
+                path=record.source_path,
+                expected_bytes=record.bytes,
+                label=f"row {record.relative_path!r}",
+            ):
+                continue
+            entry = PlanEntry(
+                asset_ids=(record.asset_id,),
+                role="loose",
+                relative_path=target,
+                output_path=output_target,
+                source_path=record.source_path,
+                origin_source_path=record.source_path,
+                kind=record.kind,
+                bytes=record.bytes,
+                sha256=record.sha256,
+                decision="keep",
+                effective=record.effective,
+                layer_index=record.layer_index,
+                copy_mode="source-copy",
+                note=(
+                    "retained shadowed provider; effectiveness does not authorize "
+                    "omission"
+                    if record.effective is False
+                    else ""
+                ),
+            )
+        entries.append(entry)
+
+    if shadowed:
+        plan.warnings.append(
+            f"{shadowed} shadowed rows are retained; effective=false is not an "
+            "omission licence"
+        )
+    return entries
+
+
+def _deduplicate(entries: list[PlanEntry], plan: StagingPlan) -> list[PlanEntry]:
+    """Collapse only rows that name the exact same physical source at one path."""
+    grouped: dict[str, list[PlanEntry]] = {}
+    order: list[str] = []
+    for entry in entries:
+        if entry.target_path not in grouped:
+            order.append(entry.target_path)
+        grouped.setdefault(entry.target_path, []).append(entry)
+
+    result: list[PlanEntry] = []
+    for target in order:
+        group = grouped[target]
+        if len(group) == 1:
+            result.append(group[0])
+            continue
+        signature = {
+            (item.source_path, item.bytes, item.sha256, item.copy_mode)
+            for item in group
+        }
+        if len(signature) == 1:
+            merged_ids: list[str] = []
+            for item in group:
+                for asset_id in item.asset_ids:
+                    if asset_id not in merged_ids:
+                        merged_ids.append(asset_id)
+            first = group[0]
+            result.append(
+                PlanEntry(
+                    asset_ids=tuple(merged_ids),
+                    role=first.role,
+                    relative_path=first.relative_path,
+                    output_path=first.output_path,
+                    source_path=first.source_path,
+                    origin_source_path=first.origin_source_path,
+                    kind=first.kind,
+                    bytes=first.bytes,
+                    sha256=first.sha256,
+                    decision=first.decision,
+                    effective=first.effective,
+                    layer_index=first.layer_index,
+                    copy_mode=first.copy_mode,
+                    note="identical physical source indexed more than once; copied once",
+                )
+            )
+            plan.warnings.append(
+                f"coalesced {len(group)} identical-source rows at {target!r}"
+            )
+        else:
+            # Leave them in place; collision analysis turns this into a blocker.
+            result.extend(group)
+    return result
+
+
+def _hash_entries(
+    plan: StagingPlan, entries: list[PlanEntry], mode: str
+) -> HashCoverage:
+    coverage = HashCoverage(mode=mode, entries=len(entries))
+    if mode == "none":
+        return coverage
+    for entry in entries:
+        expected = entry.sha256
+        if expected is None and mode == "manifest":
+            coverage.missing_hash += 1
+            continue
+        if expected is None:
+            try:
+                sha256_file(entry.source_path)
+            except OSError as exc:
+                coverage.missing_files.append(entry.source_path)
+                _add_blocker(
+                    plan,
+                    "source_missing",
+                    f"hash pass could not read {entry.source_path}: {exc}",
+                    [entry.source_path],
+                )
+                continue
+            coverage.verified += 1
+            coverage.bytes_hashed += entry.bytes
+            continue
+        check = check_file(
+            entry.source_path,
+            expected_sha256=expected,
+            expected_bytes=entry.bytes,
+        )
+        coverage.verified += 1
+        coverage.bytes_hashed += entry.bytes
+        if check.ok:
+            coverage.matched += 1
+        elif check.computed is None and "missing" in check.reason:
+            coverage.missing_files.append(entry.source_path)
+            _add_blocker(
+                plan,
+                "source_missing",
+                f"hash pass: {entry.source_path}: {check.reason}",
+                [entry.source_path],
+            )
+        else:
+            coverage.mismatched.append(entry.source_path)
+            code = (
+                "transform_output_hash_mismatch"
+                if entry.copy_mode == "transform-copy"
+                else "source_hash_mismatch"
+            )
+            _add_blocker(
+                plan,
+                code,
+                f"{entry.source_path}: {check.reason}",
+                [entry.source_path],
+            )
+    return coverage
+
+
+def _layer_order(
+    dataset: ManifestDataset, plan: StagingPlan
+) -> list[dict[str, Any]]:
+    archive_layers = sorted(
+        {record.layer_index for record in dataset.canonical_containers()}
+    )
+    directory_layers = sorted(
+        {record.layer_index for record in dataset.loose_records()}
+    )
+    if archive_layers and directory_layers and max(archive_layers) >= min(directory_layers):
+        _add_blocker(
+            plan,
+            "layer_order_invalid",
+            "archive layers must be registered before loose directory layers",
+        )
+    return [
+        *({"layer_index": index, "kind": "archive"} for index in archive_layers),
+        *({"layer_index": index, "kind": "directory"} for index in directory_layers),
+    ]
+
+
+def build_plan(request: PlanRequest) -> StagingPlan:
+    if request.verify_hashes not in HASH_MODES:
+        raise ValueError(f"verify_hashes must be one of {HASH_MODES}")
+
+    plan = StagingPlan(
+        generated_at=request.generated_at or _now(),
+        device_serial=request.device_serial,
+    )
+    plan.limitations.extend(
+        [
+            "G0 and G0.5 remain provisional for the target filesystem and runtime "
+            "GL4ES behavior; no release gate is certified here.",
+            "Actual deployment, APK install and phone writes are not implemented; "
+            "device transfer is exercised against a mock transport only.",
+            "Media optimization is deferred; plan sizes are manifest output sizes.",
+            "Packaging does not scan plugin records. Any omission authorization must "
+            "carry external plugin-reference and target-filesystem proof.",
+            "Whole BSA files are copied byte-for-byte; member transforms and repacks "
+            "are refused in v1.",
+            "A transform output_path is a build-machine file; the staged target name "
+            "remains the unchanged relative_path.",
+            "Only caller-supplied overhead_bytes are counted beyond manifest entries; "
+            "generated configuration is mobile-config scope.",
+            "Target collision counts cover the staged loose and container tree only. "
+            "Archive members are not loose target entries, so counts differ from the "
+            "inventory's flatten analysis by design.",
+            "Free space must be refreshed immediately before any transfer; this plan "
+            "uses the supplied measurement and timestamp.",
+        ]
+    )
+
+    serial_problem = _serial_problem(request.device_serial)
+    if serial_problem:
+        _add_blocker(plan, "device_serial_invalid", serial_problem)
+
+    dataset = load_manifest(request.manifest_path)
+    if dataset.errors:
+        for error in dataset.errors[:50]:
+            _add_blocker(plan, "invalid_manifest", error)
+        if len(dataset.errors) > 50:
+            _add_blocker(
+                plan,
+                "invalid_manifest",
+                f"{len(dataset.errors) - 50} further manifest errors suppressed",
+            )
+        plan.limitations.append("Manifest is invalid; no entries were planned.")
+        return plan
+
+    try:
+        spec = OrderSpec.load(request.order_path)
+    except (OSError, ValueError) as exc:
+        _add_blocker(plan, "invalid_order", f"cannot load order document: {exc}")
+        return plan
+
+    for error in request.authorizations.errors:
+        _add_blocker(plan, "invalid_authorizations", error)
+
+    resolution = resolve_order(dataset, spec)
+    for error in resolution.errors:
+        _add_blocker(plan, "order_invalid", error)
+
+    # Names declared as content/groundcover are required even when resolution
+    # fails because the row is omitted or loses effectiveness.  This keeps a
+    # refused omission visible instead of silently disappearing.
+    required_ids = set(resolution.required_asset_ids)
+    required_names = set(spec.content) | set(spec.groundcover)
+    for record in dataset.records:
+        if record.is_member or record.is_container:
+            continue
+        if (
+            record.kind == "plugin"
+            and record.relative_path.replace("\\", "/") in required_names
+        ):
+            required_ids.add(record.asset_id)
+
+    # Archive members are never staged independently.
+    for member in dataset.member_records():
+        if member.decision != "keep":
+            _add_blocker(
+                plan,
+                "bsa_member_decision_forbidden",
+                (
+                    f"archive member {member.relative_path!r} (container "
+                    f"{member.container_id}) has decision {member.decision!r}; "
+                    "whole-BSA preservation forbids member transforms or omissions"
+                ),
+                [member.relative_path],
+            )
+
+    entries = _container_entries(
+        dataset, plan, resolution.archive_order
+    ) + _loose_entries(
+        dataset, request, plan, required_ids
+    )
+    entries = _deduplicate(entries, plan)
+    plan.entries = entries
+
+    aliases = dataset.container_aliases()
+    if aliases:
+        plan.warnings.append(
+            f"{sum(len(value) for value in aliases.values())} duplicate archive "
+            "container rows were coalesced by physical file identity"
+        )
+
+    # Required plugins and archives must survive selection unchanged.
+    staged_asset_ids: set[str] = set()
+    for entry in entries:
+        staged_asset_ids.update(entry.asset_ids)
+    for asset_id in sorted(required_ids):
+        if asset_id not in staged_asset_ids:
+            record = dataset.by_asset_id.get(asset_id)
+            name = record.relative_path if record is not None else asset_id
+            _add_blocker(
+                plan,
+                "required_asset_not_staged",
+                f"required content/groundcover/archive asset is not staged: {name!r}",
+                [name],
+            )
+
+    plan.content_order = resolution.content_order
+    plan.groundcover_order = resolution.groundcover_order
+    plan.archive_order = resolution.archive_order
+    plan.layer_order = _layer_order(dataset, plan)
+
+    if spec.data_dirs and resolution.directory_layers:
+        if len(spec.data_dirs) != len(resolution.directory_layers):
+            plan.warnings.append(
+                "declared data-directory count differs from manifest directory "
+                "layers (empty directories produce no rows); order is recorded, "
+                "not inferred"
+            )
+
+    plan.target_filesystem = request.target_filesystem.to_json()
+    for payload in target_filesystem_blockers(
+        request.target_filesystem, expected_serial=request.device_serial
+    ):
+        _add_blocker(
+            plan,
+            payload["code"],
+            payload["detail"],
+            payload.get("samples", ()),
+        )
+
+    plan.compatibility = (
+        request.compatibility.to_json()
+        if request.compatibility is not None
+        else {"status": "missing"}
+    )
+    for payload in compatibility_blockers(
+        request.compatibility,
+        required_plugin_names=resolution.required_plugin_names,
+    ):
+        _add_blocker(
+            plan,
+            payload["code"],
+            payload["detail"],
+            payload.get("samples", ()),
+        )
+
+    collision_report = check_target_collisions(
+        entries,
+        filesystem_mode=request.target_filesystem.mode
+        if request.target_filesystem.mode != FS_UNKNOWN
+        else FS_UNKNOWN,
+    )
+    plan.collisions = collision_report.to_json()
+    for payload in collision_blockers(collision_report):
+        _add_blocker(
+            plan,
+            payload["code"],
+            payload["detail"],
+            payload.get("samples", ()),
+        )
+    if collision_report.non_ascii_paths:
+        plan.warnings.append(
+            f"{collision_report.non_ascii_paths} target paths contain non-ASCII "
+            "characters; no Unicode folding is assumed"
+        )
+
+    required_bytes = sum(entry.bytes for entry in entries) + request.overhead_bytes
+    if request.overhead_bytes < 0:
+        _add_blocker(plan, "invalid_overhead", "overhead_bytes is negative")
+    plan.required_bytes = max(required_bytes, 0)
+    budget = evaluate_budget(plan.required_bytes, request.policy)
+    plan.budget = budget.to_json()
+    for payload in budget.blockers:
+        _add_blocker(
+            plan,
+            payload["code"],
+            payload["detail"],
+            payload.get("samples", ()),
+        )
+    if plan.required_bytes < request.policy.target_min_bytes:
+        plan.warnings.append(
+            f"plan is below the planning target minimum "
+            f"({plan.required_bytes} < {request.policy.target_min_bytes} bytes); "
+            "verify no fidelity-bearing asset was dropped"
+        )
+
+    plan.hash_coverage = _hash_entries(
+        plan, entries, request.verify_hashes
+    ).to_json()
+
+    if plan.omissions:
+        plan.warnings.append(
+            f"{len(plan.omissions)} omission(s) had complete external proof and "
+            "were honoured"
+        )
+    plan.warnings.append(
+        "planning is not deployment permission; integrator approval and device "
+        "evidence are still required"
+    )
+    return plan
