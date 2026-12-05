@@ -166,8 +166,13 @@ class BatchWorkerTests(unittest.TestCase):
                         "output_path": str(self.override_output),
                         "output_sha256": sha256_file(self.override_output),
                         "transform": {
-                            "method": "external_resize",
+                            "method": "external_aspect_preserving_resize",
                             "tier": 128,
+                            "encoder": {
+                                "name": "texconv",
+                                "version": "synthetic",
+                                "sha256": "d" * 64,
+                            },
                             "output_width": 128,
                             "output_height": 128,
                             "output_bytes": self.override_output.stat().st_size,
@@ -175,8 +180,15 @@ class BatchWorkerTests(unittest.TestCase):
                             "resampling": True,
                         },
                         "validation": {
-                            "visual_review": "synthetic fixture reviewed",
-                            "normal_vectors": "synthetic fixture checked",
+                            "decoded_pixel_validation": {
+                                "method": "independent_bc1_normal_map_compare",
+                                "independent_of_encoder": True,
+                                "source_decoded": True,
+                                "output_decoded": True,
+                                "samples": 64,
+                                "ok": True,
+                                "byte_identical": False,
+                            }
                         },
                     }
                 ]

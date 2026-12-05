@@ -33,6 +33,7 @@ from .texture_batch import (
     BatchLoad,
     TextureBatchResult,
     is_engine_source,
+    override_evidence_problems,
 )
 
 DEPLOYMENT_ONLY_BLOCKERS = {
@@ -578,16 +579,14 @@ def build_assembly_plan(
             f"expected at most one transform_override row, found {len(overrides)}",
         )
     for override in overrides:
-        transform = override.transform
-        if not (
-            transform.get("method") == "external_aspect_preserving_resize"
-            and transform.get("resampling") is True
-            and override.validation.get("byte_identical") is False
-        ):
+        problems = override_evidence_problems(
+            override.transform, override.validation
+        )
+        if problems:
             assembly.add_blocker(
                 "atlas_override_unvalidated",
-                f"atlas override {override.relative_path!r} does not declare the "
-                "externally validated resample",
+                f"atlas override {override.relative_path!r} does not carry accepted "
+                "evidence: " + "; ".join(problems),
             )
 
     assembly.logical_bytes = sum(item.bytes for item in assembly.files)

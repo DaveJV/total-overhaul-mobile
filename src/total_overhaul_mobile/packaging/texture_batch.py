@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,6 +35,19 @@ TRANSFORM_OVERRIDE = "transform_override"
 SKIP_ENGINE = "skip_engine"
 STAGED_DECISIONS = (*COPY_DECISIONS, TRANSFORM_STRIP, TRANSFORM_OVERRIDE)
 ALL_DECISIONS = (*STAGED_DECISIONS, SKIP_ENGINE)
+
+OVERRIDE_METHOD = "external_aspect_preserving_resize"
+DECODED_PIXEL_METHOD = "independent_bc1_normal_map_compare"
+DECODED_PIXEL_METRICS = (
+    "mean_angle_deg",
+    "p95_angle_deg",
+    "p99_angle_deg",
+    "max_angle_deg",
+    "normal_length_fraction",
+    "source_normal_length_fraction",
+    "p95_limit_deg",
+    "length_tolerance",
+)
 
 
 @dataclass(frozen=True)
@@ -102,6 +116,89 @@ def _int(row: dict[str, Any], name: str) -> int | None:
 def _validation(row: dict[str, Any]) -> dict[str, Any]:
     value = row.get("validation")
     return dict(value) if isinstance(value, dict) else {}
+
+
+def _is_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def _is_full_digest(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(
+        character in "0123456789abcdefABCDEF" for character in value
+    )
+
+
+def override_evidence_problems(
+    transform: dict[str, Any], validation: dict[str, Any]
+) -> list[str]:
+    """Check the resample declaration and its decoded-pixel evidence.
+
+    The assembly gate must not accept a self-declared override.  A valid record
+    carries the pinned encoder identity and an independent decoded BC1
+    comparison whose metrics still meet the acceptance thresholds.  Human
+    visual review is neither required nor invented.
+    """
+
+    problems: list[str] = []
+    if transform.get("method") != OVERRIDE_METHOD:
+        problems.append("override method is not external_aspect_preserving_resize")
+    if transform.get("resampling") is not True:
+        problems.append("override does not declare resampling")
+    if validation.get("byte_identical") is not False:
+        problems.append("override must declare byte_identical=false")
+    encoder = transform.get("encoder")
+    if not isinstance(encoder, dict) or not all(
+        isinstance(encoder.get(name), str) and encoder.get(name)
+        for name in ("name", "version", "sha256")
+    ):
+        problems.append("override lacks an encoder identity (name, version, sha256)")
+    elif not _is_full_digest(encoder.get("sha256")):
+        problems.append("override encoder sha256 is not a full 64-hex digest")
+
+    evidence = validation.get("decoded_pixel_validation")
+    if not isinstance(evidence, dict):
+        problems.append("override lacks decoded pixel validation")
+        return problems
+    if evidence.get("method") != DECODED_PIXEL_METHOD:
+        problems.append("override decoded pixel validation method is unknown")
+    if evidence.get("independent_of_encoder") is not True:
+        problems.append(
+            "override decoded pixel validation is not independent of the encoder"
+        )
+    if evidence.get("source_decoded") is not True or evidence.get("output_decoded") is not True:
+        problems.append(
+            "override decoded pixel validation did not decode both source and output"
+        )
+    samples = evidence.get("samples")
+    if not isinstance(samples, int) or isinstance(samples, bool) or samples <= 0:
+        problems.append("override decoded pixel validation has no samples")
+    if evidence.get("ok") is not True:
+        problems.append("override decoded pixel validation did not pass")
+    for name in DECODED_PIXEL_METRICS:
+        if not _is_number(evidence.get(name)):
+            problems.append(f"override decoded pixel validation lacks {name}")
+    p95 = evidence.get("p95_angle_deg")
+    limit = evidence.get("p95_limit_deg")
+    if _is_number(p95) and _is_number(limit) and float(p95) > float(limit):
+        problems.append(f"override p95 angle {p95} exceeds the {limit} limit")
+    fraction = evidence.get("normal_length_fraction")
+    source_fraction = evidence.get("source_normal_length_fraction")
+    tolerance = evidence.get("length_tolerance")
+    if (
+        _is_number(fraction)
+        and _is_number(source_fraction)
+        and _is_number(tolerance)
+        and float(fraction) < float(source_fraction) - float(tolerance)
+    ):
+        problems.append(
+            "override normal length fraction falls below the source by more than "
+            f"{tolerance}"
+        )
+    return problems
 
 
 def _check_row(row: dict[str, Any], line: int) -> tuple[TextureBatchResult | None, list[str]]:
@@ -182,20 +279,11 @@ def _check_row(row: dict[str, Any], line: int) -> tuple[TextureBatchResult | Non
             if not isinstance(transform, dict):
                 problems.append("transform_override has no transform object")
                 transform = {}
-            if transform.get("method") != "external_aspect_preserving_resize":
-                problems.append("override method is not external_aspect_preserving_resize")
-            if transform.get("resampling") is not True:
-                problems.append("override does not declare resampling")
-            if validation.get("byte_identical") is not False:
-                problems.append("override must declare byte_identical=false")
+            problems.extend(override_evidence_problems(transform, validation))
             if validation.get("output_size_matches_plan") is not True:
                 problems.append("override lacks output_size_matches_plan")
             if validation.get("header_matches_plan") is not True:
                 problems.append("override lacks header_matches_plan")
-            if not validation.get("visual_review"):
-                problems.append("override lacks visual review evidence")
-            if not validation.get("decoded_pixel_validation"):
-                problems.append("override lacks decoded pixel validation")
             for name in ("output_width", "output_height"):
                 value = transform.get(name)
                 if not isinstance(value, int) or value <= 0:

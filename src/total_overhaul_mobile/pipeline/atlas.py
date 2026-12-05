@@ -36,8 +36,13 @@ REFERENCE_ENCODER_SHA256 = (
     "dcfdec10244e02cf5037fba089c55fb7e1326b1c8181742d77d15fa5cb5eef06"
 )
 REFERENCE_OUTPUT_SHA256 = (
-    "33e7d424"
-)  # prefix only; a different hash is reported, not fatal
+    "33e7d424d1ac19675cebe3ef84494a79110bdb60f551d78b0b24d6275d27a1d5"
+)  # full digest of the reference output; a different hash is reported, not fatal
+
+# The assembly gate consumes this exact evidence schema.  Keep the producer and
+# the gate in sync: a value that is not one of these strings is rejected.
+OVERRIDE_METHOD = "external_aspect_preserving_resize"
+DECODED_PIXEL_METHOD = "independent_bc1_normal_map_compare"
 
 DEFAULT_P95_LIMIT_DEG = 12.0
 DEFAULT_LENGTH_BAND = (0.8, 1.2)
@@ -483,10 +488,20 @@ def validate_output(
     expected_height: int,
     expected_mipmaps: int,
     expected_format: str,
+    semantic_class: str = "normal",
     p95_limit_deg: float = DEFAULT_P95_LIMIT_DEG,
     length_tolerance: float = DEFAULT_LENGTH_TOLERANCE,
     grid: int = 64,
 ) -> dict[str, Any]:
+    if semantic_class != "normal":
+        raise AtlasDependencyError(
+            "atlas_unsupported_semantics",
+            (
+                f"{source}: the independent validator implements normal-map "
+                f"angular comparison only, found semantic class {semantic_class!r}; "
+                "refusing to judge it with normal-map metrics"
+            ),
+        )
     meta = read_texture_meta(Path(output))
     problems: list[str] = []
     if (meta.width, meta.height) != (expected_width, expected_height):
@@ -536,6 +551,39 @@ def validate_output(
     return validation
 
 
+def decoded_pixel_evidence(validation: dict[str, Any]) -> dict[str, Any]:
+    """Map the independent BC1 metrics into the consumer evidence schema.
+
+    This is the same decode that :func:`normal_metrics` performed; it is
+    restated as an explicit, self-describing record so the assembly gate can
+    check *what* was validated rather than only that a field is present.  It is
+    decoded-pixel evidence, not a human visual review.
+    """
+
+    return {
+        "method": DECODED_PIXEL_METHOD,
+        "decoder": "builtin_pure_python_bc1",
+        "independent_of_encoder": True,
+        "source_decoded": True,
+        "output_decoded": True,
+        "semantic_class": "normal",
+        "samples": validation["samples"],
+        "grid": validation["grid"],
+        "mean_angle_deg": validation["mean_angle_deg"],
+        "p95_angle_deg": validation["p95_angle_deg"],
+        "p99_angle_deg": validation["p99_angle_deg"],
+        "max_angle_deg": validation["max_angle_deg"],
+        "normal_length_fraction": validation["normal_length_fraction"],
+        "source_normal_length_fraction": validation[
+            "source_normal_length_fraction"
+        ],
+        "p95_limit_deg": validation["p95_limit_deg"],
+        "length_tolerance": validation["length_tolerance"],
+        "ok": validation["ok"],
+        "byte_identical": False,
+    }
+
+
 def resolve_atlas(
     rows: Iterable[dict[str, Any]],
     *,
@@ -579,6 +627,16 @@ def resolve_atlas(
         )
     if policy != "pinned-required":
         raise AtlasDependencyError("atlas_policy_invalid", f"unknown policy {policy!r}")
+    if candidate.semantic_class != "normal":
+        raise AtlasDependencyError(
+            "atlas_unsupported_semantics",
+            (
+                f"{candidate.relative_path} is semantic class "
+                f"{candidate.semantic_class!r}; the independent validator "
+                "implements normal-map angular comparison only, so the candidate "
+                "is refused instead of being judged with normal-map metrics"
+            ),
+        )
     if candidate.protected:
         raise AtlasDependencyError(
             "atlas_candidate_protected",
@@ -616,11 +674,12 @@ def resolve_atlas(
         expected_height=height,
         expected_mipmaps=candidate.mipmaps,
         expected_format=candidate.format_label,
+        semantic_class=candidate.semantic_class,
         grid=grid,
     )
     source_sha = sha256_file(candidate.source_path)
     output_sha = sha256_file(output)
-    reference_identical = output_sha.lower().startswith(REFERENCE_OUTPUT_SHA256)
+    reference_identical = output_sha.lower() == REFERENCE_OUTPUT_SHA256
     document = {
         "schema": "tom-atlas-override-1",
         "asset_id": candidate.asset_id,
@@ -629,7 +688,7 @@ def resolve_atlas(
         "output_path": str(output),
         "output_sha256": output_sha,
         "transform": {
-            "method": "external_aspect_preserving_resize",
+            "method": OVERRIDE_METHOD,
             "resampling": True,
             "encoder": identity,
             "source_width": candidate.width,
@@ -645,8 +704,17 @@ def resolve_atlas(
         },
         "validation": {
             **validation,
+            "decoded_pixel_validation": decoded_pixel_evidence(validation),
+            "visual_review": {
+                "performed": False,
+                "reason": (
+                    "the automated alpha pipeline does not perform human visual "
+                    "review; the independent decoded BC1 comparison is the only "
+                    "visual evidence recorded"
+                ),
+            },
             "reference_identical": reference_identical,
-            "reference_output_sha256_prefix": REFERENCE_OUTPUT_SHA256,
+            "reference_output_sha256": REFERENCE_OUTPUT_SHA256,
             "validated_at": now_iso(),
         },
     }
@@ -655,8 +723,8 @@ def resolve_atlas(
     warnings: list[str] = []
     if not reference_identical:
         warnings.append(
-            "encoder output hash differs from the recorded reference prefix; "
-            "validation passed, so this is reported, not failed"
+            "encoder output hash differs from the recorded full reference "
+            "sha256; validation passed, so this is reported, not failed"
         )
     return AtlasResult(
         status="applied",
@@ -665,4 +733,11 @@ def resolve_atlas(
         override_path=override_path,
         document=document,
         warnings=warnings,
+        limitations=[
+            (
+                "the atlas override has no human visual review; acceptance rests "
+                "on an independent decoded BC1 normal comparison, which is not a "
+                "visual-quality proof"
+            )
+        ],
     )
