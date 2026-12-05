@@ -881,30 +881,37 @@ def run_build(
             **(extra or {}),
         }
 
+    def snapshot() -> BuildResult:
+        result.warnings = list(dict.fromkeys(warnings))
+        result.limitations = list(dict.fromkeys(limitations))
+        return result
+
     inventory_summary, inventory_ctx = _run_inventory(engine, config)
     record("inventory", inventory_ctx)
     _verify_frozen_sources(inventory_ctx.output("source-stats.jsonl"))
     if through == "inventory":
-        return result
+        return snapshot()
 
     _, mobile_ctx = _run_mobile_config(
         engine, config, inventory_summary, inventory_ctx
     )
     record("mobile-config", mobile_ctx)
+    limitations.extend(mobile_ctx.record.get("limitations", []))
     if through == "mobile-config":
-        return result
+        return snapshot()
 
     texture_rows, texture_ctx = _run_texture_plan(engine, config, inventory_ctx)
     record("texture-plan", texture_ctx)
+    warnings.extend(texture_ctx.record.get("warnings", []))
     if through == "texture-plan":
-        return result
+        return snapshot()
 
     atlas_result, atlas_ctx = _run_atlas(engine, config, texture_rows, texture_ctx)
     record("atlas", atlas_ctx, {"status": atlas_result.get("status")})
     limitations.extend(atlas_result.get("limitations", []))
     warnings.extend(atlas_result.get("warnings", []))
     if through == "atlas":
-        return result
+        return snapshot()
 
     # The texture stage needs the config-plan path; pass it explicitly to avoid
     # coupling the pipeline to a private field in the inventory summary.
@@ -921,7 +928,7 @@ def run_build(
     )
     record("textures", textures_ctx)
     if through == "textures":
-        return result
+        return snapshot()
 
     assembly_summary, assemble_ctx = _run_assemble(
         engine,
@@ -938,7 +945,7 @@ def run_build(
     warnings.extend(assembly_summary.get("warnings", []))
     if through == "assemble":
         result.payload_root = assemble_ctx.output("payload")
-        return result
+        return snapshot()
 
     manual, bundle_ctx = _run_bundle(
         engine,
@@ -956,6 +963,4 @@ def run_build(
     result.payload_digest = str(manual["payload_digest"])
     result.files = int(manual["files"])
     result.bytes = int(manual["bytes"])
-    result.warnings = list(dict.fromkeys(warnings))
-    result.limitations = list(dict.fromkeys(limitations))
-    return result
+    return snapshot()
