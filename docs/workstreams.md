@@ -17,3 +17,5 @@ Inventory owns the shared contract. Other agents use the documented v1 contract 
 Phase 1: inventory and compatibility only. Acceptance: pinned engine evidence, VFS fixtures and real histogram; target capability matrix and explicit blockers. No actual device writes.
 Gate: integrator records measured budget, supported target formats and schema acceptance.
 Phase 2: textures, mobile-config, packaging in parallel. Media only if histogram warrants. Acceptance: texture semantic/format and decode tests, config order/path equivalence and target whitelist, package hash/resume/space tests with mock ADB; media decode/timing tests if enabled. Independent review for mobile-config and packaging. No deployment before release gates.
+## Alpha release phase
+Read [release-alpha.md](release-alpha.md). Integrator owns shared contracts and orchestration; separate ownership for transfer backend, build pipeline, and user-facing documentation. Review requirements before implementation. No real deployment in worker tests.
