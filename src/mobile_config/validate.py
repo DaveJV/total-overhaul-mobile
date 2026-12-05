@@ -184,6 +184,7 @@ def validate_override(
     expected_replace: list[str],
     launcher_data_dirs: list[str],
     launcher_content: list[str],
+    engine_data_dirs: list[str] | None = None,
 ) -> ValidationReport:
     """Verify the user-config override candidate, not its runtime effect."""
     report = ValidationReport()
@@ -243,6 +244,17 @@ def validate_override(
         all(path in parsed["data_dirs"] for path in launcher_data_dirs),
         "launcher-injected data directories are repeated",
     )
+    if engine_data_dirs is not None:
+        report.require(
+            "override_engine_data_preserved",
+            all(path in parsed["data_dirs"] for path in engine_data_dirs),
+            "OpenMW 0.51 vfs-mw data directory is repeated before the game data",
+        )
+        report.require(
+            "override_engine_data_first",
+            parsed["data_dirs"][: len(engine_data_dirs)] == list(engine_data_dirs),
+            "engine data directories are the first data entries",
+        )
     duplicates = [
         name
         for name, count in collections.Counter(parsed["content"]).items()
@@ -272,6 +284,73 @@ def validate_override(
         "override_no_pc_saves",
         not save_hits,
         f"save paths/content are excluded: {save_hits[:5]}",
+    )
+    return report
+
+
+def validate_override_against_plan(plan: dict, text: str) -> ValidationReport:
+    """Validate an override file against a ``mobile-config-plan-v1`` mapping.
+
+    The expected data order comes from ``target.layout.mappings`` (the same
+    mapping packaging consumes), not from the override block recorded in the
+    plan.  This catches a stale or hand-edited override that no longer matches
+    the planned target directories.
+    """
+    try:
+        mappings = plan["target"]["layout"]["mappings"]
+        content_block = plan["content"]
+        override_block = plan["override"]
+        expected_mapping = [item["target_path"] for item in mappings]
+        expected_content = list(content_block["content"])
+        expected_groundcover = list(content_block.get("groundcover") or [])
+        expected_fallback = list(content_block.get("fallback_archives") or [])
+        engine_data = list(override_block.get("engine_data_dirs") or [])
+        launcher_data = list(override_block.get("preserved_launcher_data") or [])
+        launcher_content = list(override_block.get("preserved_launcher_content") or [])
+        expected_replace = list(override_block.get("replace") or [])
+        expected_encoding = str(plan.get("source", {}).get("encoding") or "")
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"plan is missing override validation data: {exc}") from exc
+
+    expected_data = list(engine_data)
+    for path in expected_mapping:
+        if path not in expected_data and path not in launcher_data:
+            expected_data.append(path)
+    for path in launcher_data:
+        if path not in expected_data:
+            expected_data.append(path)
+    for name in launcher_content:
+        if name not in expected_content:
+            expected_content.append(name)
+
+    report = validate_override(
+        text=text,
+        expected_data_dirs=expected_data,
+        expected_fallback=expected_fallback,
+        expected_content=expected_content,
+        expected_groundcover=expected_groundcover,
+        expected_encoding=expected_encoding,
+        expected_replace=expected_replace,
+        launcher_data_dirs=launcher_data,
+        launcher_content=launcher_content,
+        engine_data_dirs=engine_data,
+    )
+    parsed = parse_openmw_text(text)
+    report.require(
+        "override_mapping_count",
+        len(parsed["data_dirs"])
+        == len(expected_data),
+        f"{len(parsed['data_dirs'])} data dirs vs {len(expected_data)} planned",
+    )
+    drive_leaks = [
+        path
+        for path in parsed["data_dirs"] + parsed["content"]
+        if "\\" in path or (len(path) > 1 and path[1] == ":")
+    ]
+    report.require(
+        "override_no_windows_paths",
+        not drive_leaks,
+        f"Windows or backslash paths in the override: {drive_leaks[:5]}",
     )
     return report
 
