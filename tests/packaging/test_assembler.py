@@ -255,6 +255,9 @@ class AssemblerTests(unittest.TestCase):
         source_root = Path(__file__).resolve().parents[2] / "src" / "packaging"
         # The local finalizer intentionally hardlinks immutable verified textures;
         # the transfer path and mutable staging assembler never create links.
+        # The transport backend is the only packaging module allowed to spawn a
+        # process: it runs the user-supplied adb client directly, never a shell.
+        process_modules = {"adb.py"}
         text = "\n".join(
             path.read_text(encoding="utf-8")
             for path in source_root.glob("*.py")
@@ -262,7 +265,10 @@ class AssemblerTests(unittest.TestCase):
         )
         self.assertNotIn("os.link(", text)
         self.assertNotIn("os.symlink(", text)
-        self.assertNotIn("subprocess", text)
+        for path in source_root.glob("*.py"):
+            if path.name in {"finalize.py", *process_modules}:
+                continue
+            self.assertNotIn("subprocess", path.read_text(encoding="utf-8"))
         finalizer = (source_root / "finalize.py").read_text(encoding="utf-8")
         self.assertIn("os.link(", finalizer)
         self.assertNotIn("os.symlink(", finalizer)
