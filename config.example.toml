@@ -1,6 +1,7 @@
 [source]
 config = "PATH_TO_OPENMW_CFG"
 mod_root = "PATH_TO_MOD_ROOT"
+settings = "PATH_TO_PC_SETTINGS_CFG"
 # The inventory resolves actual data paths from the cfg.
 
 [target]

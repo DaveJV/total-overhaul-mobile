@@ -12,3 +12,8 @@ Use one isolated Git worktree/branch per agent. Independent review uses a separa
 | packaging | src/packaging/, tests/packaging/ | Staging assembler, space checks, resumable ADB deployment and integrity validation; dry run only |
 
 Inventory owns the shared contract. Other agents use the documented v1 contract and synthetic fixtures; raise discrepancies rather than editing schema. Only integration owner changes root CLI, project-wide config and shared docs. Packaging can develop against fixture manifests now, but real packaging depends on all upstream gates. Compatibility and inventory can run read-only analysis immediately. Texture/media workers must not run bulk conversions before the budget and target formats are approved.
+
+## Launch order after independent review
+Phase 1: inventory and compatibility only. Acceptance: pinned engine evidence, VFS fixtures and real histogram; target capability matrix and explicit blockers. No actual device writes.
+Gate: integrator records measured budget, supported target formats and schema acceptance.
+Phase 2: textures, mobile-config, packaging in parallel. Media only if histogram warrants. Acceptance: texture semantic/format and decode tests, config order/path equivalence and target whitelist, package hash/resume/space tests with mock ADB; media decode/timing tests if enabled. Independent review for mobile-config and packaging. No deployment before release gates.
