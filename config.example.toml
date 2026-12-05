@@ -1,14 +1,56 @@
-[source]
-config = "PATH_TO_OPENMW_CFG"
-mod_root = "PATH_TO_MOD_ROOT"
-settings = "PATH_TO_PC_SETTINGS_CFG"
-# The inventory resolves actual data paths from the cfg.
+# Total Overhaul Mobile build configuration.
+#
+# Precedence: CLI flag > this file > built-in default.  No environment
+# variables and no implicit discovery.  Relative paths in this file resolve
+# against this file's directory; CLI paths resolve against the working
+# directory.  Unknown keys and secret-like keys are refused.
+#
+# Build-only works without ADB.  The [deploy] section is read only by
+# `tom deploy`; none of it enters a build stage key.
 
-[target]
-engine = "OpenMW Android"
-device_serial = "EXPLICIT_ADB_SERIAL"
+[source]
+# The installed OpenMW configuration.  Point at openmw.cfg or its directory.
+config = "PATH_TO_OPENMW_CFG"
+# Optional installation-level config loaded before the user config.
+# base_config = "PATH_TO_INSTALLATION_OPENMW_CFG"
+# Optional mod tree root for unreferenced-file accounting.
+# mod_root = "PATH_TO_MOD_ROOT"
+# Optional PC settings.cfg, read only for a settings difference report.
+# settings = "PATH_TO_PC_SETTINGS_CFG"
+
+[layout]
+# Exact Android game root; the parent of Data Files.  Absolute POSIX path.
+target_root = "/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW"
+prefix = "mod-"
+
+[build]
+preset = "balanced"          # battery | balanced | quality
+engine = "andiweli-0.51.0-20"
+texture_tier = 1024          # approved tier only
+resolution = "native"        # native or WIDTHxHEIGHT
+package = "com.ast.openmw"
 budget_gib = 50
 reserve_gib = 10
+local_reserve_gib = 2        # free space to leave on the build volume
+atlas_policy = "pinned-required"  # pinned-required | keep-original
+# User-owned texconv may2026 binary.  The tool never downloads it and refuses
+# any other SHA-256.  Required when a texture exceeds the target limit.
+# encoder = "PATH_TO_TEXCONV_EXE"
+# Offline compatibility clearance produced by the compatibility workstream.
+# Required for a build; the pipeline will not invent one.
+compatibility = "PATH_TO_CLEARANCE_JSON"
+# Optional root-relative extras as TARGET_RELATIVE=SOURCE_PATH.
+# extra_files = ["Morrowind.ini=PATH_TO_MORROWIND_INI"]
+verify_resume_hashes = false
 
 [output]
+# Must be outside the Git repository.  Payload, logs and hashes stay here.
 staging = "PATH_OUTSIDE_REPO"
+
+[deploy]
+# Read only by `tom deploy`.  Both transports use one implementation.
+# transport = "usb"          # usb | wireless
+# serial = "EXPLICIT_ADB_SERIAL"
+# adb = "PATH_TO_ADB"
+device_reserve_gib = 1
+verification = "sizes"       # sizes | full (full is opt-in SHA-256 readback)

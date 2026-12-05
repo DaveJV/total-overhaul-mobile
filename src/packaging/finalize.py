@@ -476,6 +476,7 @@ def build_assembly_plan(
                 bytes=entry.bytes,
                 sha256=entry.sha256,
                 decision=entry.decision,
+                asset_id=entry.asset_id,
             )
         )
         assembly.copied_files += 1
