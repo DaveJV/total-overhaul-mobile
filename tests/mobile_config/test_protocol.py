@@ -30,6 +30,31 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn("thermal_soak", {item["id"] for item in data["scenarios"]})
         self.assertTrue(data["stop_conditions"])
 
+    def test_texture_tier_and_minimal_plan_are_protocol_only(self) -> None:
+        protocol = PerformanceProtocol(
+            preset_key="balanced",
+            serial="SERIAL",
+            package="com.ast.openmw",
+        )
+        data = protocol.to_dict()
+        texture = data["texture_tier_plan"]
+        self.assertEqual(texture["tier"], "1024")
+        self.assertEqual(texture["mip_policy"], "reuse the mips already present in each DDS")
+        self.assertIn("normal", texture["preserve"])
+        self.assertIn("specular", texture["preserve"])
+
+        minimal = data["minimal_runtime_test_plan"]
+        self.assertTrue(minimal["not_deployment"])
+        self.assertEqual(minimal["setup"]["base"][0], "Morrowind.esm")
+        self.assertIn(
+            "config_load_order",
+            {check["id"] for check in minimal["exact_checks"]},
+        )
+        self.assertIn(
+            "launcher_scripts_present",
+            {check["id"] for check in minimal["exact_checks"]},
+        )
+
     def test_markdown_contains_limits(self) -> None:
         protocol = PerformanceProtocol(
             preset_key="battery",
@@ -40,6 +65,9 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn("protocol only", text)
         self.assertIn("thermal_soak", text)
         self.assertIn("No device run", text)
+        self.assertIn("1024 texture tier", text)
+        self.assertIn("Minimal runtime layer-order plan", text)
+        self.assertIn("launcher-settings.omwscripts", text)
 
     def test_unknown_preset_is_rejected(self) -> None:
         with self.assertRaises(ValueError):

@@ -46,6 +46,28 @@ def _parser() -> argparse.ArgumentParser:
     generate.add_argument("--planning-min-gib", type=float, default=40.0)
     generate.add_argument("--planning-max-gib", type=float, default=50.0)
     generate.add_argument("--resolution", default="native", help="native or WIDTHxHEIGHT")
+    generate.add_argument(
+        "--texture-tier",
+        default="1024",
+        choices=["1024"],
+        help="approved texture tier (1024 only)",
+    )
+    generate.add_argument(
+        "--libgl-shrink",
+        default="",
+        choices=["", "off", "low", "medium", "high"],
+        help="override the preset LIBGL_SHRINK recommendation",
+    )
+    generate.add_argument(
+        "--app-files-dir",
+        default="",
+        help="app-private files dir for launcher-injected data (default derived from package)",
+    )
+    generate.add_argument(
+        "--user-config-dir",
+        default="",
+        help="external user config dir passed to OpenMW with --config",
+    )
     generate.add_argument("--device-serial", default="EXPLICIT_ADB_SERIAL")
     generate.add_argument("--package", default="com.ast.openmw")
     generate.add_argument(
@@ -83,6 +105,10 @@ def _cmd_generate(args: argparse.Namespace) -> int:
             resolution=args.resolution,
             device_serial=args.device_serial,
             package=args.package,
+            texture_tier=args.texture_tier,
+            libgl_shrink=args.libgl_shrink,
+            app_files_dir=args.app_files_dir,
+            user_config_dir=args.user_config_dir,
         )
         bundle = build_plan(
             profile,

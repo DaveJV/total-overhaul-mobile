@@ -27,7 +27,7 @@ READ_ONLY_COMMANDS = {
     "gfx": "adb -s {serial} shell dumpsys gfxinfo {package} framestats",
     "storage": "adb -s {serial} shell df -h /storage/emulated/0",
     "device": "adb -s {serial} shell getprop ro.product.model",
-    "engine_log": "adb -s {serial} shell run-as {package} cat files/OpenMW/openmw.log",
+    "engine_log": "adb -s {serial} shell \"run-as {package} cat /storage/emulated/0/Android/data/{package}/files/OpenMW/config/openmw.log\"",
 }
 
 SCENARIOS = (
@@ -99,6 +99,149 @@ SCENARIOS = (
     },
 )
 
+TEXTURE_TIER_PLAN = {
+    "tier": "1024",
+    "status": "protocol_only",
+    "decision": "1024 tier only; 2048 is not a candidate for this phone profile",
+    "mip_policy": "reuse the mips already present in each DDS",
+    "resampling": "off by default; no blind resize and no filter choice is claimed",
+    "preserve": ["normal", "specular"],
+    "formats": ["DXT1", "DXT3", "DXT5", "uncompressed"],
+    "runtime_libgl_shrink": "balanced preset recommends pref_textureShrinking_v2=medium (LIBGL_SHRINK=7)",
+    "checks": [
+        "Every transformed DDS keeps its existing mip chain, or loses only the "
+        "tail mips made invalid by the smaller base level.",
+        "Normal and specular maps keep their original dimensions, channels and "
+        "mip count unless the texture workstream records a separate approval.",
+        "No output is BC5/BC7/ASTC/ETC2/KTX; only the formats in this list are accepted.",
+        "Representative 1024-tier interior, exterior, water and groundcover "
+        "renders are compared with the untransformed baseline on the device.",
+    ],
+    "not_claimed": [
+        "No texture was resampled or transformed by this workstream.",
+        "No frame-time, memory or thermal improvement is measured or claimed.",
+    ],
+}
+
+MINIMAL_RUNTIME_TEST_PLAN = {
+    "id": "minimal-vanilla-plus-few-mods",
+    "status": "protocol_only",
+    "not_deployment": True,
+    "purpose": (
+        "Prove the effective configuration layer order and launcher-script "
+        "preservation on a disposable install before trusting the override."
+    ),
+    "setup": {
+        "base": ["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"],
+        "mods": [
+            "one small texture-only mod",
+            "one small plugin mod",
+            "one small groundcover mod",
+        ],
+        "excluded": [
+            "PC saves and settings.cfg",
+            "PC navmesh cache",
+            "PC engine resources",
+            "the production mod profile",
+        ],
+        "approval": "install and launch need explicit owner approval; this module performs neither",
+    },
+    "layer_expectation": {
+        "global": "<app files>/config/openmw.cfg (launcher-generated)",
+        "user": "<user config dir>/openmw.cfg (override candidate, loaded last)",
+        "base_game": "<target root>/Data Files",
+        "mods": ["<target root>/mod-0000", "<target root>/mod-0001", "<target root>/mod-0002"],
+        "launcher": [
+            "<app files>/handheld",
+            "<app files>/launcher-settings",
+            "<app files>/cheats",
+        ],
+        "launcher_content": [
+            "handheld.omwscripts",
+            "launcher-settings.omwscripts",
+            "cheats.omwscripts",
+        ],
+    },
+    "exact_checks": [
+        {
+            "id": "config_load_order",
+            "command": "adb -s {serial} shell \"run-as {package} cat /storage/emulated/0/Android/data/{package}/files/OpenMW/config/openmw.log\" | grep -E 'Loading config file|Loading config'",
+            "expect": [
+                "the launcher global openmw.cfg is loaded first",
+                "the user override openmw.cfg is loaded after it",
+                "no config file after the override",
+            ],
+        },
+        {
+            "id": "data_order",
+            "command": "adb -s {serial} shell \"run-as {package} cat /storage/emulated/0/Android/data/{package}/files/OpenMW/config/openmw.log\" | grep '^data='",
+            "expect": [
+                "Data Files, mod-0000, mod-0001, mod-0002 in that order",
+                "handheld, launcher-settings, cheats after the game data dirs",
+            ],
+        },
+        {
+            "id": "content_order",
+            "command": "adb -s {serial} shell \"run-as {package} cat /storage/emulated/0/Android/data/{package}/files/OpenMW/config/openmw.log\" | grep '^content='",
+            "expect": [
+                "Morrowind.esm, Tribunal.esm, Bloodmoon.esm before mod plugins",
+                "the three mod plugins in source order",
+                "handheld.omwscripts, launcher-settings.omwscripts, cheats.omwscripts last",
+            ],
+        },
+        {
+            "id": "fallback_order",
+            "command": "adb -s {serial} shell \"run-as {package} cat /storage/emulated/0/Android/data/{package}/files/OpenMW/config/openmw.log\" | grep '^fallback-archive='",
+            "expect": ["Morrowind.bsa, Tribunal.bsa, Bloodmoon.bsa in source order"],
+        },
+        {
+            "id": "groundcover_order",
+            "command": "adb -s {serial} shell \"run-as {package} cat /storage/emulated/0/Android/data/{package}/files/OpenMW/config/openmw.log\" | grep '^groundcover='",
+            "expect": ["the source groundcover order, unchanged"],
+        },
+        {
+            "id": "launcher_scripts_present",
+            "command": "adb -s {serial} shell run-as {package} ls files/launcher-settings files/handheld files/cheats",
+            "expect": [
+                "launcher-settings.omwscripts exists",
+                "handheld.omwscripts exists",
+                "cheats.omwscripts exists",
+            ],
+        },
+        {
+            "id": "no_pc_saves",
+            "command": "adb -s {serial} shell \"run-as {package} ls /storage/emulated/0/Android/data/{package}/files/OpenMW/saves\"",
+            "expect": ["only saves created by this disposable test install"],
+            "fail_if": ["any source PC save name or .ess file copied from the PC profile"],
+        },
+        {
+            "id": "normal_specular_unchanged",
+            "command": "compare SHA-256 of a recorded normal and specular DDS against the source manifest",
+            "expect": ["identical hashes for preserved normal/specular assets"],
+            "fail_if": ["dimension, channel count or mip count changed"],
+        },
+        {
+            "id": "texture_tier",
+            "command": "inspect the staged DDS headers for the 1024 tier",
+            "expect": [
+                "no base dimension above 1024 for transformed diffuse assets",
+                "existing mip chains retained",
+                "normal/specular assets unchanged",
+            ],
+        },
+    ],
+    "stop_conditions": [
+        "any config file other than the override loads last",
+        "launcher-settings.omwscripts is missing",
+        "any content list is empty or duplicated",
+        "any copied PC save is present",
+    ],
+    "limits": [
+        "This is a check list, not a device run.",
+        "A passing run does not certify the full 679-plugin profile.",
+    ],
+}
+
 METRICS = {
     "frame_time": {
         "source": "dumpsys gfxinfo framestats",
@@ -163,6 +306,8 @@ class PerformanceProtocol:
                 for key, command in READ_ONLY_COMMANDS.items()
             },
             "scenarios": list(self.scenarios),
+            "texture_tier_plan": dict(TEXTURE_TIER_PLAN),
+            "minimal_runtime_test_plan": dict(MINIMAL_RUNTIME_TEST_PLAN),
             "metrics": dict(METRICS),
             "stop_conditions": [
                 "thermal status reaches severe (3) or higher",
@@ -210,6 +355,44 @@ def render_protocol_markdown(protocol: PerformanceProtocol) -> str:
         for key, value in scenario["accept"].items():
             lines.append(f"- `{key}`: {value}")
         lines.append("")
+    texture = data["texture_tier_plan"]
+    lines += ["## 1024 texture tier", ""]
+    lines.append(f"- Tier: `{texture['tier']}` only")
+    lines.append(f"- Mips: {texture['mip_policy']}")
+    lines.append(f"- Resampling: {texture['resampling']}")
+    lines.append(f"- Preserved: {', '.join(texture['preserve'])}")
+    lines.append("")
+    for check in texture["checks"]:
+        lines.append(f"- {check}")
+    lines.append("")
+
+    minimal = data["minimal_runtime_test_plan"]
+    lines += ["## Minimal runtime layer-order plan", ""]
+    lines.append(
+        "Status: protocol only, not a deployment. It runs on a disposable "
+        "vanilla-plus-three-mods install after explicit approval."
+    )
+    lines.append("")
+    lines.append("Expected layer order:")
+    lines.append("")
+    for key, value in minimal["layer_expectation"].items():
+        if isinstance(value, list):
+            lines.append(f"- {key}: " + ", ".join(f"`{item}`" for item in value))
+        else:
+            lines.append(f"- {key}: `{value}`")
+    lines.append("")
+    lines.append("Exact checks:")
+    lines.append("")
+    for check in minimal["exact_checks"]:
+        lines.append(f"### {check['id']}")
+        lines.append("")
+        lines.append(f"- Command: `{check['command']}`")
+        for item in check["expect"]:
+            lines.append(f"- Expect: {item}")
+        for item in check.get("fail_if", []):
+            lines.append(f"- Fail if: {item}")
+        lines.append("")
+
     lines += ["## Metrics", ""]
     for key, metric in data["metrics"].items():
         lines.append(f"- **{key}**: {metric['source']} -- {metric['notes']}")

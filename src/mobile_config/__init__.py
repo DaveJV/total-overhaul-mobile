@@ -14,6 +14,7 @@ from .generate import (
     build_plan,
     write_outputs,
 )
+from .override import OverridePlan, build_override
 from .paths import (
     PathMapping,
     TargetLayout,
@@ -22,7 +23,16 @@ from .paths import (
     validate_relative_path,
     validate_target_root,
 )
-from .presets import BALANCED, BATTERY, PRESETS, QUALITY, Preset, resolve_preset
+from .presets import (
+    BALANCED,
+    BATTERY,
+    LIBGL_SHRINK_ENV,
+    LIBGL_SHRINK_PREF,
+    PRESETS,
+    QUALITY,
+    Preset,
+    resolve_preset,
+)
 from .profile import SourceProfile
 from .protocol import PerformanceProtocol, render_protocol_markdown
 from .settings import BASELINE, SettingSpec, SettingsError, render_settings
@@ -33,7 +43,10 @@ __all__ = [
     "BATTERY",
     "ContentPlan",
     "GenerateOptions",
+    "LIBGL_SHRINK_ENV",
+    "LIBGL_SHRINK_PREF",
     "PRESETS",
+    "OverridePlan",
     "PathMapping",
     "PerformanceProtocol",
     "PlanBundle",
@@ -47,6 +60,7 @@ __all__ = [
     "TargetPathError",
     "build_content_plan",
     "build_layout",
+    "build_override",
     "build_plan",
     "render_protocol_markdown",
     "render_settings",
