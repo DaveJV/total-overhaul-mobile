@@ -285,7 +285,13 @@ class PlanIntegrationTests(unittest.TestCase):
             self.assertIn("Data Files/Textures/x.dds", paths)
             self.assertIn("mod-0000/Textures/x.dds", paths)
             self.assertEqual(plan.required_bytes, 100 + 50 + 10 + 6)
-            self.assertIn("shadow_omission_conditional_only", [b.code for b in plan.blockers])
+            self.assertNotIn(
+                "shadow_omission_conditional_only",
+                [b.code for b in plan.blockers],
+            )
+            self.assertTrue(
+                any("shadowed asset" in warning for warning in plan.warnings)
+            )
             self.assertEqual(plan.omissions, [])
             self.assertFalse(plan.deployable)
 

@@ -187,6 +187,78 @@ def render_report(plan: StagingPlan) -> str:
                 )
             lines.append("")
 
+    lines.append("## Layer size account")
+    lines.append("")
+    account = plan.size_account
+    if account:
+        lines.append("| Measure | Value |")
+        lines.append("|---|---|")
+        lines.append(f"| Files | {account.get('files')} |")
+        lines.append(f"| Baseline (all source copies) | {_gib(account.get('baseline_bytes'))} |")
+        lines.append(f"| Staged (validated transforms applied) | {_gib(account.get('staged_bytes'))} |")
+        lines.append(f"| Projected (planning records only) | {_gib(account.get('projected_bytes'))} |")
+        lines.append(f"| Physical unique source | {_gib(account.get('physical_unique_bytes'))} |")
+        lines.append(f"| Physical alias extra copies | {_gib(account.get('alias_extra_bytes'))} |")
+        lines.append(
+            f"| Whole archive containers | {account.get('container_files')} "
+            f"({_gib(account.get('container_bytes'))}, counted once) |"
+        )
+        lines.append(f"| Transformed files | {account.get('transformed_files')} |")
+        lines.append("")
+        layers = account.get("layers") or []
+        if layers:
+            lines.append("| # | Target layer | Kind | Files | Baseline | Staged | Projected | Alias extra |")
+            lines.append("|---:|---|---|---:|---:|---:|---:|---:|")
+            for position, item in enumerate(layers, start=1):
+                lines.append(
+                    f"| {position} | `{item['target_relative']}` | {item['kind']} | "
+                    f"{item['files']} | {_gib(item['baseline_bytes'])} | "
+                    f"{_gib(item['staged_bytes'])} | {_gib(item['projected_bytes'])} | "
+                    f"{_gib(item['alias_extra_bytes'])} |"
+                )
+            lines.append("")
+    lines.append("")
+
+    projection = plan.projection
+    if projection and projection.get("path"):
+        lines.append("## Transform projection (not executed)")
+        lines.append("")
+        lines.append("| Measure | Value |")
+        lines.append("|---|---|")
+        lines.append(f"| Source | `{projection.get('path')}` |")
+        lines.append(f"| Tier | `{projection.get('tier')}` |")
+        lines.append(f"| Baseline | {_gib(projection.get('baseline_bytes'))} |")
+        lines.append(f"| Staged | {_gib(projection.get('staged_bytes'))} |")
+        lines.append(f"| Projected | {_gib(projection.get('projected_bytes'))} |")
+        lines.append(f"| Saved vs baseline | {_gib(projection.get('saved_vs_baseline_bytes'))} |")
+        lines.append(f"| Hard cap | {_gib(projection.get('hard_cap_bytes'))} |")
+        lines.append(f"| Projection headroom | {_gib(projection.get('headroom_bytes'))} |")
+        lines.append(f"| Within hard cap | {projection.get('within_hard_cap')} |")
+        lines.append(f"| Unexecuted projected files | {projection.get('unexecuted_files')} |")
+        lines.append("")
+        if projection.get("within_hard_cap") and projection.get("unexecuted_files"):
+            lines.append(
+                "The post-transform projection fits the cap, so omission is not "
+                "required; the full payload stays blocked until the projected "
+                "transforms have validated worker results."
+            )
+            lines.append("")
+
+    results = plan.transform_results
+    if results and results.get("path"):
+        lines.append("## Validated worker transform results")
+        lines.append("")
+        lines.append("| Measure | Value |")
+        lines.append("|---|---|")
+        lines.append(f"| Source | `{results.get('path')}` |")
+        lines.append(f"| Rows read | {results.get('rows_read')} |")
+        lines.append(f"| Accepted | {results.get('accepted')} |")
+        lines.append(f"| Rejected | {results.get('rejected')} |")
+        lines.append(f"| Stage root | `{results.get('transform_root')}` |")
+        lines.append(f"| Accepted source bytes | {_gib(results.get('source_bytes'))} |")
+        lines.append(f"| Accepted output bytes | {_gib(results.get('applied_bytes'))} |")
+        lines.append("")
+
     lines.append("## Blockers")
     lines.append("")
     if not plan.blockers:

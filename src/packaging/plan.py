@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .budget import BudgetPolicy, evaluate_budget
+from .accounting import account_sizes
 from .collisions import (
     FS_UNKNOWN,
     check_target_collisions,
@@ -39,6 +40,8 @@ from .manifest import ManifestDataset, ManifestRecord, load_manifest
 from .model import PlanEntry, StagingPlan
 from .omissions import AuthorizationBook
 from .order import OrderSpec, resolve_order
+from .projection import load_projection
+from .results import apply_transform_results, load_transform_results
 from .safepaths import UnsafePath, resolve_under, validate_target_path
 from .shadows import project_shadow_omissions
 
@@ -56,6 +59,10 @@ class PlanRequest:
     compatibility: CompatibilityClearance | None = None
     authorizations: AuthorizationBook = field(default_factory=AuthorizationBook.empty)
     transform_root: Path | None = None
+    transform_results_path: Path | None = None
+    verify_transform_hashes: bool = True
+    projection_path: Path | None = None
+    projection_tier: str = "1024"
     allow_absolute_transform_outputs: bool = False
     verify_hashes: str = "manifest"
     overhead_bytes: int = 0
@@ -145,15 +152,21 @@ def _exclude_engine_asset(
         }
     )
     if builtin:
-        _add_blocker(
-            plan,
-            "builtin_script_transfer_forbidden",
-            (
-                f"PC engine builtin script {record.relative_path!r} must not be "
-                "transferred; the Android app provides its own"
-            ),
-            [record.relative_path],
-        )
+        if record.asset_id in required_asset_ids:
+            _add_blocker(
+                plan,
+                "builtin_script_required_forbidden",
+                (
+                    f"PC engine builtin script {record.relative_path!r} is named "
+                    "in required content and cannot be transferred"
+                ),
+                [record.relative_path],
+            )
+        else:
+            plan.warnings.append(
+                f"excluded PC engine builtin script {record.relative_path!r}; "
+                "the target app provides its own"
+            )
     elif record.asset_id in required_asset_ids or record.kind == "plugin":
         _add_blocker(
             plan,
@@ -178,9 +191,13 @@ def _place(
     plan: StagingPlan,
     *,
     label: str,
+    layer_root: str | None = None,
 ) -> tuple[LayerMapping, str] | None:
     try:
-        mapping = layout.mapping_for_source(record.source_path)
+        if layer_root:
+            mapping = layout.mapping_for_source_root(layer_root)
+        else:
+            mapping = layout.mapping_for_source(record.source_path)
     except LayoutError as exc:
         _add_blocker(
             plan,
@@ -210,6 +227,7 @@ def _container_entries(
     layout: TargetLayout,
     resolved_archive_order: list[dict[str, Any]],
     required_asset_ids: set[str],
+    layer_roots: dict[int, str],
 ) -> list[PlanEntry]:
     ordered: list[ManifestRecord] = []
     seen: set[str] = set()
@@ -242,6 +260,7 @@ def _container_entries(
             layout,
             plan,
             label=f"archive container {record.relative_path!r}",
+            layer_root=layer_roots.get(record.layer_index),
         )
         if placed is None:
             continue
@@ -275,6 +294,7 @@ def _container_entries(
                     f"{mapping.target_relative!r}; member bytes are logical only"
                 ),
                 layer_dir=mapping.target_relative,
+                origin_bytes=record.bytes,
             )
         )
     return entries
@@ -336,6 +356,7 @@ def _loose_entries(
     plan: StagingPlan,
     layout: TargetLayout,
     required_asset_ids: set[str],
+    layer_roots: dict[int, str],
 ) -> list[PlanEntry]:
     entries: list[PlanEntry] = []
     shadowed = 0
@@ -405,7 +426,13 @@ def _loose_entries(
         if _exclude_engine_asset(record, layout, plan, required_asset_ids):
             continue
 
-        placed = _place(record, layout, plan, label=f"row {record.relative_path!r}")
+        placed = _place(
+            record,
+            layout,
+            plan,
+            label=f"row {record.relative_path!r}",
+            layer_root=layer_roots.get(record.layer_index),
+        )
         if placed is None:
             continue
         mapping, target = placed
@@ -450,6 +477,7 @@ def _loose_entries(
                 copy_mode="transform-copy",
                 note="independent copy of the transformed output",
                 layer_dir=mapping.target_relative,
+                origin_bytes=record.bytes,
             )
         else:
             if not _check_source(
@@ -480,6 +508,7 @@ def _loose_entries(
                     else ""
                 ),
                 layer_dir=mapping.target_relative,
+                origin_bytes=record.bytes,
             )
         entries.append(entry)
 
@@ -534,6 +563,7 @@ def _deduplicate(entries: list[PlanEntry], plan: StagingPlan) -> list[PlanEntry]
                     copy_mode=first.copy_mode,
                     note="identical physical source indexed more than once; copied once",
                     layer_dir=first.layer_dir,
+                    origin_bytes=first.origin_bytes,
                 )
             )
             plan.warnings.append(
@@ -729,6 +759,11 @@ def build_plan(request: PlanRequest) -> StagingPlan:
             "Media optimization is deferred; plan sizes are manifest output sizes.",
             "Target layer directories are taken verbatim from config-plan.json; "
             "packaging refuses to flatten or re-sort them.",
+            "Layer ownership comes from the manifest layer index and its derived "
+            "source data directory; nested configured data directories are "
+            "legitimate and are not collapsed.",
+            "A projection is arithmetic from worker planning records, not an "
+            "executed transform and not a budget certification.",
             "Desktop engine resources/vfs and resources/vfs-mw are excluded, and "
             "PC engine builtin scripts are never transferred.",
             "Packaging does not scan plugin records. Any omission authorization must "
@@ -796,6 +831,59 @@ def build_plan(request: PlanRequest) -> StagingPlan:
         _add_blocker(plan, "invalid_order", f"cannot load order document: {exc}")
         return plan
 
+    layer_roots, layer_issues = dataset.layer_roots()
+    for issue in layer_issues[:50]:
+        plan.warnings.append(f"manifest layer root: {issue}")
+    if len(layer_issues) > 50:
+        plan.warnings.append(
+            f"manifest layer root: {len(layer_issues) - 50} further issues suppressed"
+        )
+
+    projection_load = None
+    if request.projection_path is not None:
+        projection_load = load_projection(
+            request.projection_path, tier=request.projection_tier
+        )
+        plan.projection = {
+            **projection_load.to_json(),
+            "applied": False,
+            "projected_bytes": 0,
+        }
+        for error in projection_load.errors[:50]:
+            _add_blocker(plan, "invalid_projection", error)
+        if len(projection_load.errors) > 50:
+            _add_blocker(
+                plan,
+                "invalid_projection",
+                f"{len(projection_load.errors) - 50} further projection errors suppressed",
+            )
+
+    if request.transform_results_path is not None:
+        if request.transform_root is None:
+            _add_blocker(
+                plan,
+                "transform_root_missing",
+                "transform results require an explicit --transform-root stage directory",
+            )
+            plan.transform_results = {
+                "path": str(request.transform_results_path),
+                "accepted": 0,
+                "rejected": 0,
+                "error": "transform_root missing",
+            }
+        else:
+            result_load = load_transform_results(request.transform_results_path)
+            plan.transform_results = apply_transform_results(
+                dataset,
+                result_load,
+                plan,
+                transform_root=request.transform_root,
+                verify_source_hashes=request.verify_transform_hashes,
+                verify_output_hashes=request.verify_transform_hashes,
+            )
+    else:
+        plan.transform_results = {"status": "not_supplied"}
+
     for error in request.authorizations.errors:
         _add_blocker(plan, "invalid_authorizations", error)
 
@@ -834,8 +922,8 @@ def build_plan(request: PlanRequest) -> StagingPlan:
             )
 
     entries = _container_entries(
-        dataset, plan, layout, resolution.archive_order, required_ids
-    ) + _loose_entries(dataset, request, plan, layout, required_ids)
+        dataset, plan, layout, resolution.archive_order, required_ids, layer_roots
+    ) + _loose_entries(dataset, request, plan, layout, required_ids, layer_roots)
     entries = _deduplicate(entries, plan)
     plan.entries = entries
 
@@ -886,14 +974,10 @@ def build_plan(request: PlanRequest) -> StagingPlan:
     )
     plan.shadow_projection = projection.to_json()
     if projection.candidates:
-        _add_blocker(
-            plan,
-            "shadow_omission_conditional_only",
-            (
-                f"{len(projection.candidates)} shadowed asset(s) pass the structural "
-                "conditions; device proof is still required and no omission is applied"
-            ),
-            [item.relative_path for item in projection.candidates[:10]],
+        plan.warnings.append(
+            f"{len(projection.candidates)} shadowed asset(s) pass the structural "
+            "conditions; the projection is diagnostic only and every shadowed row "
+            "is retained, so no device proof is required for this plan"
         )
 
     plan.target_filesystem = request.target_filesystem.to_json()
@@ -943,10 +1027,19 @@ def build_plan(request: PlanRequest) -> StagingPlan:
             "characters; no Unicode folding is assumed"
         )
 
-    required_bytes = sum(entry.bytes for entry in entries) + request.overhead_bytes
     if request.overhead_bytes < 0:
         _add_blocker(plan, "invalid_overhead", "overhead_bytes is negative")
-    plan.required_bytes = max(required_bytes, 0)
+    overhead = max(request.overhead_bytes, 0)
+    projection_map = (
+        projection_load.projected if projection_load is not None else None
+    )
+    size_account = account_sizes(
+        entries,
+        projection=projection_map,
+        layer_order=layout.as_layer_order(),
+    )
+    plan.size_account = size_account.to_json()
+    plan.required_bytes = max(size_account.staged_bytes + overhead, 0)
     budget = evaluate_budget(plan.required_bytes, request.policy)
     plan.budget = budget.to_json()
     for payload in budget.blockers:
@@ -962,6 +1055,94 @@ def build_plan(request: PlanRequest) -> StagingPlan:
             f"({plan.required_bytes} < {request.policy.target_min_bytes} bytes); "
             "verify no fidelity-bearing asset was dropped"
         )
+    if plan.required_bytes > request.policy.target_max_bytes:
+        plan.warnings.append(
+            f"staged size {plan.required_bytes} bytes exceeds the advisory "
+            f"planning target {request.policy.target_max_bytes} bytes; only the "
+            "measured free-space hard cap blocks staging"
+        )
+
+    if projection_load is not None:
+        projected_total = max(size_account.projected_bytes + overhead, 0)
+        projection_budget = evaluate_budget(projected_total, request.policy)
+        unexecuted_files = 0
+        unexecuted_baseline = 0
+        unexecuted_projected = 0
+        matched_entries = 0
+        for entry in entries:
+            value = None
+            for asset_id in entry.asset_ids:
+                if asset_id in projection_load.projected:
+                    value = projection_load.projected[asset_id]
+                    break
+            if value is None:
+                continue
+            matched_entries += 1
+            if value < entry.origin_bytes and entry.decision != "transform":
+                unexecuted_files += 1
+                unexecuted_baseline += entry.origin_bytes
+                unexecuted_projected += value
+        plan.projection.update(
+            {
+                "applied": bool(matched_entries),
+                "matched_entries": matched_entries,
+                "projected_bytes": projected_total,
+                "baseline_bytes": size_account.baseline_bytes + overhead,
+                "staged_bytes": plan.required_bytes,
+                "saved_vs_baseline_bytes": max(
+                    size_account.baseline_bytes + overhead - projected_total, 0
+                ),
+                "within_hard_cap": projection_budget.within_hard_cap,
+                "within_target": projection_budget.within_target,
+                "hard_cap_bytes": projection_budget.policy.hard_cap_bytes,
+                "headroom_bytes": projection_budget.headroom_bytes,
+                "unexecuted_files": unexecuted_files,
+                "unexecuted_baseline_bytes": unexecuted_baseline,
+                "unexecuted_projected_bytes": unexecuted_projected,
+            }
+        )
+        if (
+            projection_budget.within_hard_cap is False
+            and projection_budget.policy.hard_cap_bytes is not None
+        ):
+            _add_blocker(
+                plan,
+                "projection_exceeds_hard_cap",
+                (
+                    f"post-transform projection is {projected_total} bytes; hard "
+                    f"cap is {projection_budget.policy.hard_cap_bytes} bytes"
+                ),
+            )
+        if unexecuted_files:
+            _add_blocker(
+                plan,
+                "transform_execution_incomplete",
+                (
+                    f"{unexecuted_files} asset(s) have a validated transform "
+                    "projection but no validated worker result yet; do not stage "
+                    "the full payload until the transform run produces them"
+                ),
+                [
+                    entry.relative_path
+                    for entry in entries
+                    if any(
+                        projection_load.projected.get(asset_id, entry.origin_bytes)
+                        < entry.origin_bytes
+                        for asset_id in entry.asset_ids
+                    )
+                    and entry.decision != "transform"
+                ][:10],
+            )
+        elif (
+            size_account.staged_bytes + overhead
+            > (projection_budget.policy.hard_cap_bytes or 0)
+            and projection_budget.within_hard_cap
+        ):
+            plan.warnings.append(
+                "full-layer post-transform projection fits the hard cap, so no "
+                "shadow omission is required; execute the validated transforms "
+                "before staging"
+            )
 
     plan.hash_coverage = _hash_entries(
         plan, entries, request.verify_hashes

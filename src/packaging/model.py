@@ -59,12 +59,15 @@ class PlanEntry:
     copy_mode: str
     note: str = ""
     layer_dir: str = ""
+    origin_bytes: int = -1
 
     def __post_init__(self) -> None:
         if self.role not in ROLES:
             raise ValueError(f"invalid role {self.role!r}")
         if self.copy_mode not in COPY_MODES:
             raise ValueError(f"invalid copy mode {self.copy_mode!r}")
+        if self.origin_bytes < 0:
+            object.__setattr__(self, "origin_bytes", self.bytes)
 
     @property
     def asset_id(self) -> str:
@@ -86,6 +89,7 @@ class PlanEntry:
             "origin_source_path": self.origin_source_path,
             "kind": self.kind,
             "bytes": self.bytes,
+            "origin_bytes": self.origin_bytes,
             "sha256": self.sha256,
             "decision": self.decision,
             "effective": self.effective,
@@ -112,6 +116,7 @@ class PlanEntry:
             copy_mode=data["copy_mode"],
             note=data.get("note", ""),
             layer_dir=data.get("layer_dir", ""),
+            origin_bytes=int(data.get("origin_bytes", data.get("bytes", 0))),
         )
 
 
@@ -134,6 +139,9 @@ class StagingPlan:
     layout: dict[str, Any] = field(default_factory=dict)
     required_bytes: int = 0
     budget: dict[str, Any] = field(default_factory=dict)
+    size_account: dict[str, Any] = field(default_factory=dict)
+    transform_results: dict[str, Any] = field(default_factory=dict)
+    projection: dict[str, Any] = field(default_factory=dict)
     hash_coverage: dict[str, Any] = field(default_factory=dict)
     collisions: dict[str, Any] = field(default_factory=dict)
     target_filesystem: dict[str, Any] = field(default_factory=dict)
@@ -180,6 +188,9 @@ class StagingPlan:
             "required_bytes": self.required_bytes,
             "counts": self.counts,
             "budget": self.budget,
+            "size_account": self.size_account,
+            "transform_results": self.transform_results,
+            "projection": self.projection,
             "hash_coverage": self.hash_coverage,
             "collisions": self.collisions,
             "target_filesystem": self.target_filesystem,
@@ -221,6 +232,9 @@ class StagingPlan:
             layout=dict(data.get("layout", {})),
             required_bytes=int(data.get("required_bytes", 0)),
             budget=dict(data.get("budget", {})),
+            size_account=dict(data.get("size_account", {})),
+            transform_results=dict(data.get("transform_results", {})),
+            projection=dict(data.get("projection", {})),
             hash_coverage=dict(data.get("hash_coverage", {})),
             collisions=dict(data.get("collisions", {})),
             target_filesystem=dict(data.get("target_filesystem", {})),

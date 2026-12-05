@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from packaging.cli import main
-from packaging.model import Blocker, StagingPlan
+from packaging.model import Blocker, PlanEntry, StagingPlan
 from packaging.report import render_report, write_outputs
 
 from pkg_fixtures import (
@@ -231,6 +232,108 @@ class CliTests(unittest.TestCase):
             report = (out / "packaging-report.md").read_text(encoding="utf-8")
             self.assertIn("Status: **planning_clear**", report)
             self.assertIn("Deployment enabled: **false**", report)
+
+
+class StageCliTests(unittest.TestCase):
+    def _plan(self, tmp: Path) -> tuple[Path, Path]:
+        source = write_file(tmp, "src/Textures/a.dds", b"a" * 20)
+        entry = PlanEntry(
+            asset_ids=("a",),
+            role="loose",
+            relative_path="Textures/a.dds",
+            output_path="Data Files/Textures/a.dds",
+            source_path=str(source),
+            origin_source_path=str(source),
+            kind="texture",
+            bytes=20,
+            sha256=None,
+            decision="keep",
+            effective=True,
+            layer_index=0,
+            copy_mode="source-copy",
+            layer_dir="Data Files",
+            origin_bytes=20,
+        )
+        plan = StagingPlan(
+            generated_at="2026-12-05T00:00:00Z",
+            device_serial=SERIAL,
+            entries=[entry],
+            required_bytes=20,
+        )
+        plan_path = tmp / "packaging-plan.json"
+        plan_path.write_text(
+            json.dumps(plan.to_json()) + "\n", encoding="utf-8"
+        )
+        return plan_path, source
+
+    def test_stage_dry_run_writes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            plan_path, _ = self._plan(tmp)
+            staging = tmp / "stage"
+            out = tmp / "result.json"
+            self.assertEqual(
+                main(
+                    [
+                        "stage",
+                        "--plan",
+                        str(plan_path),
+                        "--staging-root",
+                        str(staging),
+                        "--out",
+                        str(out),
+                    ]
+                ),
+                0,
+            )
+            self.assertFalse(staging.exists())
+            payload = json.loads(out.read_text(encoding="utf-8"))
+            self.assertTrue(payload["dry_run"])
+            self.assertEqual(payload["copied"], 1)
+
+    def test_stage_apply_and_blocked_refusal(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            plan_path, source = self._plan(tmp)
+            staging = tmp / "stage"
+            self.assertEqual(
+                main(
+                    [
+                        "stage",
+                        "--plan",
+                        str(plan_path),
+                        "--staging-root",
+                        str(staging),
+                        "--apply",
+                    ]
+                ),
+                0,
+            )
+            copied = staging / "Data Files" / "Textures" / "a.dds"
+            self.assertEqual(copied.read_bytes(), source.read_bytes())
+
+            plan = StagingPlan(
+                generated_at="now",
+                device_serial=SERIAL,
+                entries=[],
+                blockers=[Blocker("insufficient_free_space", "synthetic")],
+            )
+            blocked = tmp / "blocked-plan.json"
+            blocked.write_text(json.dumps(plan.to_json()) + "\n", encoding="utf-8")
+            self.assertEqual(
+                main(
+                    [
+                        "stage",
+                        "--plan",
+                        str(blocked),
+                        "--staging-root",
+                        str(tmp / "blocked-stage"),
+                        "--apply",
+                    ]
+                ),
+                2,
+            )
+            self.assertFalse((tmp / "blocked-stage").exists())
 
 
 if __name__ == "__main__":

@@ -73,17 +73,9 @@ def evaluate_budget(required_bytes: int, policy: BudgetPolicy) -> BudgetReport:
                 "samples": [],
             }
         )
-    if required_bytes > policy.target_max_bytes:
-        report.blockers.append(
-            {
-                "code": "budget_exceeds_target",
-                "detail": (
-                    f"plan requires {required_bytes} bytes, above the 50 GiB-class "
-                    f"target maximum of {policy.target_max_bytes} bytes"
-                ),
-                "samples": [],
-            }
-        )
+    # The 40-50 GiB figure is a planning goal, not a safety limit.  The hard
+    # limit is measured free space minus the explicit reserve; exceeding the
+    # goal is reported but must not force a fidelity-bearing omission.
     if policy.measured_free_bytes is None:
         report.within_hard_cap = None
         report.blockers.append(

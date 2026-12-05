@@ -686,14 +686,18 @@ class GateTests(unittest.TestCase):
             plan = build_plan(make_request(tmp, rows, serial="any"))
             self.assertIn("device_serial_invalid", codes(plan))
 
-    def test_budget_over_target_blocks(self) -> None:
+    def test_budget_over_target_is_advisory(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             tmp = Path(temp)
             rows = base_rows(*base_sources(tmp))
             plan = build_plan(
                 make_request(tmp, rows, policy=small_policy(target_max=100))
             )
-            self.assertIn("budget_exceeds_target", codes(plan))
+            self.assertNotIn("budget_exceeds_target", codes(plan))
+            self.assertFalse(plan.budget["within_target"])
+            self.assertTrue(
+                any("advisory planning target" in warning for warning in plan.warnings)
+            )
 
     def test_budget_over_free_space_minus_reserve_blocks(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
