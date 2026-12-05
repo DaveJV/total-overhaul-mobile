@@ -1,9 +1,10 @@
 """Packaging workstream: dry-run staging plans, integrity checks, transfer.
 
 This package consumes the inventory manifest v1.1 contract
-(``docs/contract.md``) and never mutates the source profile.  It has no
-deployment path: device transfer is implemented against an explicit mock
-transport only, and actual deployment is refused.
+(``docs/contract.md``) and never mutates the source profile.  Device transfer
+is implemented over the user's own adb client with explicit USB or wireless
+route selection, a manifest-backed plan and a resumable, verified journal; the
+alpha tests exercise it against a synthetic adb only.
 
 Policy fixed by ``docs/design.md`` and the packaging brief:
 
@@ -19,7 +20,8 @@ Policy fixed by ``docs/design.md`` and the packaging brief:
   filesystem behavior are blockers;
 * the budget target is 40-50 GiB and the hard cap is measured free space minus
   a 10 GiB reserve;
-* transfer is restricted to the exact configured game root and is mock-only;
+* transfer is restricted to the exact configured game root, requires an
+  explicitly selected device route, and is keyed to device identity;
 * mutable staging outputs are independent copies, never source hardlinks; the
   local finalizer may hardlink immutable, verified staged textures instead of
   duplicating the texture tier, and reports that mode in its final manifest;
