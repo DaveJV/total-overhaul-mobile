@@ -39,6 +39,9 @@ DEPLOYMENT_ONLY_BLOCKERS = {
     "target_filesystem_unproven",
     "compatibility_unresolved",
     "shadow_omission_conditional_only",
+}
+
+RESOLVED_PLANNING_BLOCKERS = {
     "insufficient_free_space",
     "transform_execution_incomplete",
     "free_space_unmeasured",
@@ -110,6 +113,7 @@ class AssemblyPlan:
     blockers: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     deployment_blockers: list[dict[str, Any]] = field(default_factory=list)
+    resolved_blockers: list[dict[str, Any]] = field(default_factory=list)
     batch_sha256: str = ""
     budget_bytes: int = 0
     free_bytes: int | None = None
@@ -150,20 +154,26 @@ class AssemblyPlan:
             "errors": self.errors,
             "blockers": self.blockers,
             "deployment_blockers": self.deployment_blockers,
+            "resolved_planning_blockers": self.resolved_blockers,
             "warnings": self.warnings,
         }
 
 
-def _structural_blockers(plan: StagingPlan) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _structural_blockers(
+    plan: StagingPlan,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     structural: list[dict[str, Any]] = []
     deployment: list[dict[str, Any]] = []
+    resolved: list[dict[str, Any]] = []
     for blocker in plan.blockers:
         payload = blocker.to_json()
-        if blocker.code in DEPLOYMENT_ONLY_BLOCKERS:
+        if blocker.code in RESOLVED_PLANNING_BLOCKERS:
+            resolved.append(payload)
+        elif blocker.code in DEPLOYMENT_ONLY_BLOCKERS:
             deployment.append(payload)
         else:
             structural.append(payload)
-    return structural, deployment
+    return structural, deployment, resolved
 
 
 def _entry_texture_results(
@@ -258,8 +268,9 @@ def build_assembly_plan(
         free_bytes=free_bytes,
         reserve_bytes=reserve_bytes,
     )
-    structural, deployment = _structural_blockers(plan)
+    structural, deployment, resolved = _structural_blockers(plan)
     assembly.deployment_blockers = deployment
+    assembly.resolved_blockers = resolved
     for payload in structural:
         assembly.add_blocker(
             payload["code"], payload["detail"], payload.get("samples", ())
@@ -872,8 +883,18 @@ def assemble_local(
         "results_dir": str(results),
         "files": len(assembly.files),
         "logical_bytes": assembly.logical_bytes,
-        "hardlink_bytes": bytes_linked,
-        "copy_bytes": bytes_copied,
+        "hardlink_bytes": sum(
+            item.bytes
+            for item in assembly.files
+            if state["entries"].get(item.target_relative, {}).get("link_mode")
+            == "hardlink"
+        ),
+        "copy_bytes": sum(
+            item.bytes
+            for item in assembly.files
+            if state["entries"].get(item.target_relative, {}).get("link_mode")
+            == "copy"
+        ),
         "new_files_copied": copied,
         "hardlinks_created": linked,
         "skipped_resumed": skipped,
@@ -887,6 +908,7 @@ def assemble_local(
         "final_manifest_sha256": sha256_file(manifest_path),
         "state": str(state_path),
         "deployment_blockers": assembly.deployment_blockers,
+        "resolved_planning_blockers": assembly.resolved_blockers,
         "warnings": assembly.warnings,
         "not_deployment_clearance": True,
     }
@@ -894,6 +916,7 @@ def assemble_local(
     _write_json_atomic(results / "assembly-blockers.json", {
         "assembly_blockers": assembly.blockers,
         "deployment_blockers": assembly.deployment_blockers,
+        "resolved_planning_blockers": assembly.resolved_blockers,
     })
     return summary
 

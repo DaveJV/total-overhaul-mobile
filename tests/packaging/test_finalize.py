@@ -239,6 +239,7 @@ class FinalizeTests(unittest.TestCase):
             plan.blockers = [
                 Blocker("target_collision", "synthetic collision"),
                 Blocker("compatibility_unresolved", "device test pending"),
+                Blocker("insufficient_free_space", "resolved by full batch"),
             ]
             assembly = build_assembly_plan(
                 plan,
@@ -256,6 +257,14 @@ class FinalizeTests(unittest.TestCase):
             self.assertIn(
                 "compatibility_unresolved",
                 [item["code"] for item in assembly.deployment_blockers],
+            )
+            self.assertIn(
+                "insufficient_free_space",
+                [item["code"] for item in assembly.resolved_blockers],
+            )
+            self.assertNotIn(
+                "insufficient_free_space",
+                [item["code"] for item in assembly.blockers],
             )
 
 
