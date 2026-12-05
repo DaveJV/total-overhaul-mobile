@@ -1,0 +1,172 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.invalid/total-overhaul-mobile/manifest-v1.1.schema.json",
+  "title": "Total Overhaul Mobile asset manifest v1.1",
+  "description": "One JSON Lines row per loose file, archive member or archive container. Archive containers have their own row; member bytes are logical size while container bytes are physical storage.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "asset_id",
+    "source_layer_id",
+    "layer_index",
+    "source_path",
+    "relative_path",
+    "container_id",
+    "member_path",
+    "lookup_key",
+    "target_fold_key",
+    "kind",
+    "bytes",
+    "sha256",
+    "effective",
+    "shadowed_by",
+    "decision",
+    "reason",
+    "output_path",
+    "output_bytes",
+    "output_sha256"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.1",
+      "description": "Manifest schema version."
+    },
+    "asset_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 over length-prefixed source-layer identity and raw relative/member path."
+    },
+    "source_layer_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Stable identifier of the data directory or archive that supplies the row."
+    },
+    "layer_index": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "VFS registration order; a higher index has priority."
+    },
+    "source_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Absolute local path of the loose file or archive container. Never committed."
+    },
+    "relative_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path as authored, relative to the layer root; case preserved."
+    },
+    "container_id": {
+      "type": ["string", "null"],
+      "description": "asset_id of the archive container, or null for loose files."
+    },
+    "member_path": {
+      "type": ["string", "null"],
+      "description": "Raw archive member name, or null for loose files."
+    },
+    "lookup_key": {
+      "type": "string",
+      "description": "Engine lookup key: ASCII-only lowercase with '/' separators."
+    },
+    "target_fold_key": {
+      "type": ["string", "null"],
+      "description": "Separator-normalized key for flatten collision analysis; null until verified if needed. No case or Unicode folding is assumed."
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "texture",
+        "mesh",
+        "animation",
+        "sound",
+        "video",
+        "plugin",
+        "archive",
+        "script",
+        "shader",
+        "font",
+        "ui",
+        "config",
+        "text",
+        "other"
+      ]
+    },
+    "bytes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Logical member size for archive members, physical size for loose files and containers."
+    },
+    "sha256": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Content hash when computed; null otherwise."
+    },
+    "effective": {
+      "type": ["boolean", "null"],
+      "description": "true when the row wins its lookup key, false when shadowed, null when it is not a VFS resource or is unresolved."
+    },
+    "shadowed_by": {
+      "type": ["string", "null"],
+      "description": "asset_id of the winning row when effective is false."
+    },
+    "decision": {
+      "type": "string",
+      "enum": ["keep", "transform", "omit", "unresolved"]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "output_path": {
+      "type": ["string", "null"]
+    },
+    "output_bytes": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "output_sha256": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "effective": { "const": false } },
+        "required": ["effective"]
+      },
+      "then": {
+        "properties": { "shadowed_by": { "type": "string" } },
+        "required": ["shadowed_by"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "effective": { "const": true } },
+        "required": ["effective"]
+      },
+      "then": {
+        "properties": { "shadowed_by": { "type": "null" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "decision": { "const": "unresolved" } },
+        "required": ["decision"]
+      },
+      "then": {
+        "properties": { "effective": { "not": { "const": true } } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "container_id": { "type": "string" } },
+        "required": ["container_id"]
+      },
+      "then": {
+        "properties": { "member_path": { "type": "string" } },
+        "required": ["member_path"]
+      }
+    }
+  ]
+}
