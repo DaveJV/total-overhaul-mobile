@@ -19,8 +19,12 @@ config = "PATH_TO_OPENMW_CFG"
 # settings = "PATH_TO_PC_SETTINGS_CFG"
 
 [layout]
-# Exact Android game root; the parent of Data Files.  Absolute POSIX path.
-target_root = "/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW"
+# New scoped game folder the launcher selects.  It must contain "Data Files"
+# and the ordered mod-NNNN directories.  Absolute POSIX path.  This is NOT the
+# launcher's own user-files root, and the generated config never writes there.
+# The tool-owned config directory defaults to the non-overlapping sibling
+# "<target_root>-config" (here /storage/emulated/0/TOM/OpenMW-config).
+target_root = "/storage/emulated/0/TOM/OpenMW"
 prefix = "mod-"
 
 [build]
@@ -49,6 +53,8 @@ staging = "PATH_OUTSIDE_REPO"
 
 [deploy]
 # Read only by `tom deploy`.  Both transports use one implementation.
+# transport is enforced against the selected row: a mismatch is refused before
+# any file is written.
 # transport = "usb"          # usb | wireless
 # serial = "EXPLICIT_ADB_SERIAL"
 # adb = "PATH_TO_ADB"

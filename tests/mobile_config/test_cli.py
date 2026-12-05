@@ -93,7 +93,7 @@ class CliTests(unittest.TestCase):
                 "--fallback-archive",
                 "Morrowind.bsa",
                 "--user-config-dir",
-                f"{TARGET_ROOT}/test-config",
+                f"{TARGET_ROOT}-test-config",
                 "--out",
                 str(out),
                 "--json",
@@ -105,7 +105,9 @@ class CliTests(unittest.TestCase):
         self.assertIn(f'data="{TARGET_ROOT}/resources/vfs-mw"', text)
         self.assertIn("replace=data", text)
         plan = json.loads((out / "override-plan.json").read_text(encoding="utf-8"))
-        self.assertEqual(plan["install_path"], f"{TARGET_ROOT}/test-config/openmw.cfg")
+        self.assertEqual(
+            plan["install_path"], f"{TARGET_ROOT}-test-config/openmw.cfg"
+        )
         self.assertEqual(plan["commandline_preference"], "commandLine")
         self.assertIn("--config", plan["commandline_value"])
 

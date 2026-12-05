@@ -10,9 +10,13 @@ from total_overhaul_mobile.mobile_config.override import (
     REPLACE_KEYS,
     build_explicit_override,
     build_override,
+    default_owned_config_dir,
     default_user_files_dir,
 )
-from total_overhaul_mobile.mobile_config.paths import build_layout
+from total_overhaul_mobile.mobile_config.paths import (
+    TargetPathError,
+    build_layout,
+)
 from total_overhaul_mobile.mobile_config.profile import SourceProfile
 from total_overhaul_mobile.mobile_config.validate import parse_openmw_text, validate_override
 
@@ -106,6 +110,26 @@ class OverrideCandidateTests(unittest.TestCase):
         )
         self.assertEqual(override.config_dir, "/sdcard/OpenMW/config")
 
+    def test_default_config_dir_is_a_tool_owned_sibling(self) -> None:
+        override = build_override(
+            self.synthetic.profile,
+            self._layout(),
+            package="com.ast.openmw",
+        )
+        self.assertEqual(override.config_dir, default_owned_config_dir(TARGET_ROOT))
+        self.assertEqual(override.config_dir, f"{TARGET_ROOT}-config")
+        self.assertFalse(override.config_dir.startswith(TARGET_ROOT + "/"))
+        self.assertEqual(override.commandline, f'--config "{override.config_dir}"')
+
+    def test_nested_config_dir_is_rejected(self) -> None:
+        with self.assertRaises(TargetPathError):
+            build_override(
+                self.synthetic.profile,
+                self._layout(),
+                package="com.ast.openmw",
+                user_config_dir=f"{TARGET_ROOT}/config",
+            )
+
     def test_custom_app_files_dir_is_configurable(self) -> None:
         override = build_override(
             self.synthetic.profile,
@@ -176,7 +200,7 @@ class ExplicitOverrideTests(unittest.TestCase):
         )
         self.assertEqual(
             override.commandline,
-            '--config "/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/config"',
+            f'--config "{TARGET_ROOT}-config"',
         )
 
     def test_explicit_override_parses_and_validates(self) -> None:

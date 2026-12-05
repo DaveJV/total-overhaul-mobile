@@ -23,6 +23,7 @@ Rules (fail closed):
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -202,3 +203,44 @@ def is_same_or_child(path: str | Path, root: str | Path) -> bool:
         ) == os.path.abspath(root)
     except ValueError:
         return False
+
+
+def posix_is_within(path: str, root: str) -> bool:
+    """Pure POSIX containment for absolute device paths.
+
+    Device paths are never resolved against the host filesystem, so this
+    compares the exact normalized spellings.  ``path == root`` and any child
+    path are both inside ``root``.
+    """
+
+    if not isinstance(path, str) or not isinstance(root, str):
+        return False
+    cleaned = path.rstrip("/")
+    cleaned_root = root.rstrip("/")
+    if not cleaned or not cleaned_root or not cleaned_root.startswith("/"):
+        return False
+    return cleaned == cleaned_root or cleaned.startswith(cleaned_root + "/")
+
+
+def posix_paths_overlap(first: str, second: str) -> bool:
+    """True when either absolute device path contains the other."""
+
+    return posix_is_within(first, second) or posix_is_within(second, first)
+
+
+_LAUNCHER_OPENMW_ROOT = re.compile(
+    r"^/(?:sdcard|storage/emulated/\d+)/Android/data/[^/]+/files/OpenMW(?:/config)?$"
+)
+
+
+def is_launcher_owned_config_path(path: str) -> bool:
+    """True for the launcher's known OpenMW external-files and config paths.
+
+    The converter may read ``resources/vfs-mw`` below the user-files root, but
+    it must never install generated config there.  A new sibling such as
+    ``.../files/OpenMW-config`` is not matched.
+    """
+
+    if not isinstance(path, str):
+        return False
+    return bool(_LAUNCHER_OPENMW_ROOT.match(path.rstrip("/")))

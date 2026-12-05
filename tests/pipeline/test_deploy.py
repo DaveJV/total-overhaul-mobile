@@ -17,9 +17,10 @@ from pipeline_fixtures import make_fixture, write_config
 from transfer_fixtures import FAKE_ADB, WIRELESS_ROW, USB_ROW, FakeDevice
 
 from total_overhaul_mobile.cli import main
+from total_overhaul_mobile.packaging.deploy import DeployReport
 from total_overhaul_mobile.pipeline.build import run_build
 from total_overhaul_mobile.pipeline.config import load_config
-from total_overhaul_mobile.pipeline.deploy import plan_deploy
+from total_overhaul_mobile.pipeline.deploy import DeployError, plan_deploy
 
 
 class DeployInterfaceTests(unittest.TestCase):
@@ -34,7 +35,7 @@ class DeployInterfaceTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
-    def device(self, root: Path, *, free_bytes: int = 2 * 1024 * 1024 * 1024) -> FakeDevice:
+    def device(self, root: Path, *, free_bytes: int = 2 * 1024 * 1024 * 1024, extra=None) -> FakeDevice:
         return FakeDevice.create(
             root,
             rows=(USB_ROW, WIRELESS_ROW),
@@ -44,9 +45,12 @@ class DeployInterfaceTests(unittest.TestCase):
                 self.plan.config_root or self.plan.game_root,
             ),
             free_bytes=free_bytes,
+            extra=extra,
         )
 
-    def run_cli(self, device: FakeDevice, *extra: str) -> tuple[int, dict, str]:
+    def run_cli(
+        self, device: FakeDevice, *extra: str, bundle: Path | None = None
+    ) -> tuple[int, dict, str]:
         stream = io.StringIO()
         errors = io.StringIO()
         with mock.patch.dict(os.environ, device.environment(), clear=False):
@@ -55,7 +59,7 @@ class DeployInterfaceTests(unittest.TestCase):
                     [
                         "deploy",
                         "--bundle",
-                        str(self.build.bundle_dir),
+                        str(bundle or self.build.bundle_dir),
                         "--adb",
                         sys.executable,
                         str(FAKE_ADB),
@@ -162,6 +166,297 @@ class DeployInterfaceTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(payload["status"], "error")
         self.assertEqual(device.files(), {})
+
+    def test_default_layout_writes_a_sibling_config_and_preserves_launcher_config(self) -> None:
+        launcher_config = (
+            "/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/config"
+        )
+        user_override = b"# user's existing launcher override\ndata=/old\n"
+        user_settings = b"[Video]\nresolution x = 3120\n"
+        self.assertFalse(
+            (self.plan.config_root or "").startswith(self.plan.target_root + "/")
+        )
+        bundle_config = Path(self.build.bundle_dir) / "config"
+        for label, row in (("usb", USB_ROW), ("wireless", WIRELESS_ROW)):
+            with self.subTest(route=label):
+                device = FakeDevice.create(
+                    self.root / f"device-launcher-{label}",
+                    rows=(USB_ROW, WIRELESS_ROW),
+                    dirs=(self.plan.game_root, launcher_config),
+                    files={
+                        f"{launcher_config}/openmw.cfg": user_override,
+                        f"{launcher_config}/settings.cfg": user_settings,
+                    },
+                    free_bytes=2 * 1024 * 1024 * 1024,
+                )
+                code, payload, errors = self.run_cli(
+                    device, "--serial", row["serial"], "--apply"
+                )
+                self.assertEqual(code, 0, errors)
+                self.assertTrue(payload["transfer_complete"])
+                self.assertEqual(payload["route"], label)
+                files = device.files()
+                self.assertEqual(
+                    files[f"{launcher_config}/openmw.cfg"], user_override
+                )
+                self.assertEqual(
+                    files[f"{launcher_config}/settings.cfg"], user_settings
+                )
+                self.assertEqual(
+                    files[f"{self.plan.config_root}/openmw.cfg"],
+                    (bundle_config / "openmw-user-override.cfg").read_bytes(),
+                )
+                marker = json.loads(
+                    files[f"{self.plan.config_root}/.tom-config.json"].decode(
+                        "utf-8"
+                    )
+                )
+                self.assertEqual(marker["schema"], "tom-config-1")
+                self.assertEqual(marker["state"], "complete")
+
+    def test_repeated_apply_leaves_identical_config_bytes_untouched(self) -> None:
+        device = self.device(self.root / "device-repeat")
+        first_code, first, first_errors = self.run_cli(
+            device, "--serial", USB_ROW["serial"], "--apply"
+        )
+        self.assertEqual(first_code, 0, first_errors)
+        config_paths = {
+            f"{self.plan.config_root}/openmw.cfg",
+            f"{self.plan.config_root}/settings.cfg",
+        }
+        before = {
+            path: data
+            for path, data in device.files().items()
+            if path in config_paths
+        }
+        second_code, second, second_errors = self.run_cli(
+            device, "--serial", USB_ROW["serial"], "--apply"
+        )
+        self.assertEqual(second_code, 0, second_errors)
+        self.assertTrue(second["transfer_complete"])
+        after = {
+            path: data
+            for path, data in device.files().items()
+            if path in config_paths
+        }
+        self.assertEqual(before, after)
+
+    def test_unowned_config_dir_is_refused_before_any_mutation(self) -> None:
+        config_root = self.plan.config_root
+        self.assertIsNotNone(config_root)
+        user_config = b"# unrelated user config\ncontent=Other.esp\n"
+        device = FakeDevice.create(
+            self.root / "device-unowned",
+            rows=(USB_ROW, WIRELESS_ROW),
+            dirs=(self.plan.game_root, config_root),
+            files={f"{config_root}/openmw.cfg": user_config},
+            free_bytes=2 * 1024 * 1024 * 1024,
+        )
+        code, payload, _ = self.run_cli(
+            device, "--serial", USB_ROW["serial"], "--apply"
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["status"], "error")
+        self.assertEqual(payload["code"], "config_not_owned")
+        files = device.files()
+        self.assertEqual(files[f"{config_root}/openmw.cfg"], user_config)
+        self.assertNotIn(f"{config_root}/.tom-config.json", files)
+        self.assertNotIn(f"{self.plan.target_root}/.tom-install.json", files)
+
+    def test_nested_config_root_is_rejected_at_plan_time(self) -> None:
+        plan_file = Path(self.build.bundle_dir) / "config" / "config-plan.json"
+        document = json.loads(plan_file.read_text(encoding="utf-8"))
+        document["override"]["config_dir"] = f"{self.plan.target_root}/config"
+        plan_file.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaises(DeployError) as context:
+            plan_deploy(self.build.bundle_dir)
+        self.assertEqual(context.exception.code, "config_target_overlap")
+
+    def test_launcher_user_config_root_is_rejected_at_plan_time(self) -> None:
+        plan_file = Path(self.build.bundle_dir) / "config" / "config-plan.json"
+        document = json.loads(plan_file.read_text(encoding="utf-8"))
+        document["override"]["config_dir"] = (
+            "/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/config"
+        )
+        plan_file.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaises(DeployError) as context:
+            plan_deploy(self.build.bundle_dir)
+        self.assertEqual(context.exception.code, "config_root_launcher_owned")
+
+    def test_verify_only_checks_the_tool_owned_config(self) -> None:
+        device = self.device(self.root / "device-verify-config")
+        code, payload, errors = self.run_cli(
+            device, "--serial", USB_ROW["serial"], "--apply"
+        )
+        self.assertEqual(code, 0, errors)
+        code, payload, errors = self.run_cli(
+            device, "--serial", USB_ROW["serial"], "--verify-only"
+        )
+        self.assertEqual(code, 0, errors)
+        self.assertTrue(payload["transfer_complete"])
+        state = device.load()
+        path = f"{self.plan.config_root}/settings.cfg"
+        tampered = b"[Video]\nresolution x = 1\n"
+        state["files"][path] = {"data": tampered.hex(), "size": len(tampered)}
+        device.save(state)
+        code, payload, _ = self.run_cli(
+            device, "--serial", USB_ROW["serial"], "--verify-only"
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["code"], "critical_hash_mismatch")
+
+    def test_modified_owned_config_fails_closed_then_backs_up_and_replaces(self) -> None:
+        device = self.device(self.root / "device-modified-config")
+        code, _, errors = self.run_cli(
+            device, "--serial", USB_ROW["serial"], "--apply"
+        )
+        self.assertEqual(code, 0, errors)
+        state = device.load()
+        path = f"{self.plan.config_root}/settings.cfg"
+        tampered = b"[Video]\nresolution x = 999\n"
+        state["files"][path] = {"data": tampered.hex(), "size": len(tampered)}
+        device.save(state)
+        code, payload, _ = self.run_cli(
+            device, "--serial", USB_ROW["serial"], "--apply"
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["code"], "config_modified")
+        self.assertEqual(device.files()[path], tampered)
+        with mock.patch("builtins.input", return_value="yes"):
+            code, payload, errors = self.run_cli(
+                device,
+                "--serial",
+                USB_ROW["serial"],
+                "--apply",
+                "--replace-recognized",
+            )
+        self.assertEqual(code, 0, errors)
+        self.assertTrue(payload["transfer_complete"])
+        bundle_config = Path(self.build.bundle_dir) / "config" / "settings.cfg"
+        self.assertEqual(device.files()[path], bundle_config.read_bytes())
+        backup = (
+            Path(self.build.bundle_dir) / "backup" / "settings" / "settings.cfg"
+        )
+        self.assertTrue(backup.is_file())
+        self.assertEqual(backup.read_bytes(), tampered)
+
+    def test_transport_error_is_reported_as_json_without_a_traceback(self) -> None:
+        device = FakeDevice.create(
+            self.root / "device-transport-failure",
+            rows=(USB_ROW, WIRELESS_ROW),
+            dirs=(self.plan.game_root,),
+            free_bytes=2 * 1024 * 1024 * 1024,
+            extra={"shell_fail_after": 18},
+        )
+        code, payload, errors = self.run_cli(
+            device, "--serial", USB_ROW["serial"], "--apply"
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["status"], "error")
+        self.assertEqual(payload["code"], "transfer_refused")
+        self.assertIn("device offline", payload["error"])
+        self.assertNotIn("Traceback", errors)
+        self.assertNotIn("UNCAUGHT", errors)
+
+    def test_deploy_bundle_wraps_transport_errors(self) -> None:
+        from total_overhaul_mobile.packaging.transport import TransportError
+        from total_overhaul_mobile.pipeline import deploy as deploy_module
+
+        with mock.patch.object(
+            deploy_module, "run_deploy", side_effect=TransportError("push failed")
+        ):
+            with self.assertRaises(DeployError) as context:
+                deploy_module.deploy_bundle(
+                    self.build.bundle_dir,
+                    serial=USB_ROW["serial"],
+                    adb_command=(sys.executable, str(FAKE_ADB)),
+                )
+        self.assertEqual(context.exception.code, "transfer_refused")
+
+    def test_cancelled_deploy_exits_nonzero(self) -> None:
+        device = self.device(self.root / "device-cancelled")
+        report = DeployReport(
+            transfer_complete=False,
+            cancelled=True,
+            target=self.plan.target_root,
+            game_root=self.plan.game_root,
+            config_root=self.plan.config_root or "",
+        )
+        with mock.patch(
+            "total_overhaul_mobile.cli.deploy_bundle", return_value=report
+        ):
+            code, payload, _ = self.run_cli(
+                device,
+                "--serial",
+                USB_ROW["serial"],
+                "--apply",
+            )
+        self.assertEqual(code, 1)
+        self.assertTrue(payload["cancelled"])
+
+    def test_configured_transport_is_enforced_against_the_selected_route(self) -> None:
+        config_path = write_config(
+            self.root / "wireless.toml", self.fixture, transport="wireless"
+        )
+        device = self.device(self.root / "device-transport-policy")
+        code, payload, _ = self.run_cli(
+            device,
+            "--config",
+            str(config_path),
+            "--serial",
+            USB_ROW["serial"],
+            "--apply",
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["code"], "transport_mismatch")
+        self.assertEqual(device.files(), {})
+
+    def test_replace_recognized_confirms_through_the_root_cli(self) -> None:
+        device = self.device(self.root / "device-replace")
+        code, _, errors = self.run_cli(
+            device, "--serial", USB_ROW["serial"], "--apply"
+        )
+        self.assertEqual(code, 0, errors)
+
+        second = make_fixture(self.root / "second")
+        (second["mod"] / "mod.esp").write_text("changed" * 5, encoding="utf-8")
+        second_build = run_build(
+            load_config(
+                write_config(
+                    second["root"] / "config.toml",
+                    second,
+                    target_root=self.plan.target_root,
+                )
+            )
+        )
+        code, payload, _ = self.run_cli(
+            device,
+            "--serial",
+            USB_ROW["serial"],
+            "--apply",
+            bundle=second_build.bundle_dir,
+        )
+        self.assertEqual(code, 2)
+        self.assertIn(
+            payload["code"], {"config_recognized", "recognized_installation"}
+        )
+        with mock.patch("builtins.input", return_value="yes"):
+            code, payload, errors = self.run_cli(
+                device,
+                "--serial",
+                USB_ROW["serial"],
+                "--apply",
+                "--replace-recognized",
+                bundle=second_build.bundle_dir,
+            )
+        self.assertEqual(code, 0, errors)
+        self.assertTrue(payload["transfer_complete"])
+        self.assertEqual(
+            json.loads(
+                device.files()[f"{self.plan.target_root}/.tom-install.json"]
+            )["payload_digest"],
+            second_build.payload_digest,
+        )
 
 
 if __name__ == "__main__":

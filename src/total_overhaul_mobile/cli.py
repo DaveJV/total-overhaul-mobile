@@ -250,6 +250,17 @@ def _deploy_config(args: argparse.Namespace) -> Any:
     return load_config(args.config, overrides)
 
 
+def _confirm(message: str) -> bool:
+    """Prompt on stderr so ``--json`` stdout stays machine-readable."""
+
+    print(message + " [y/N] ", end="", file=sys.stderr, flush=True)
+    try:
+        answer = input()
+    except EOFError:
+        return False
+    return answer.strip().lower() in {"y", "yes"}
+
+
 def _cmd_deploy(args: argparse.Namespace) -> int:
     if args.apply and args.dry_run:
         print("error: --apply and --dry-run are mutually exclusive", file=sys.stderr)
@@ -278,6 +289,7 @@ def _cmd_deploy(args: argparse.Namespace) -> int:
         )
         verification = str(config.get("deploy.verification") or "sizes")
         reserve_gib = float(config.get("deploy.device_reserve_gib") or 0.0)
+        transport = config.get("deploy.transport")
         result = deploy_bundle(
             args.bundle,
             serial=serial,
@@ -285,9 +297,11 @@ def _cmd_deploy(args: argparse.Namespace) -> int:
             verification=verification,
             reserve_bytes=int(reserve_gib * 1024**3),
             replace_recognized=args.replace_recognized,
+            transport=str(transport) if transport else None,
             dry_run=args.dry_run,
             verify_only=args.verify_only,
             game_root=args.game_root,
+            confirm=_confirm if args.replace_recognized else None,
             progress=None if args.json else _deploy_progress,
         )
     except (ConfigError, DeployError, OSError, ValueError) as exc:
@@ -307,21 +321,25 @@ def _cmd_deploy(args: argparse.Namespace) -> int:
         return 2
     if args.json:
         print(json.dumps(result.to_json(), indent=2, ensure_ascii=False))
-        return 0
-    print(f"route: {result.route}")
-    print(f"target: {result.target}")
-    print(f"game root: {result.game_root}")
-    print(f"files planned: {result.files_planned}  bytes: {result.bytes_planned}")
-    print(f"files pushed: {result.files_pushed}  skipped: {result.files_skipped}")
-    print(f"transfer complete: {result.transfer_complete}")
-    print(f"verification requested: {result.verification_requested}")
-    print(f"verification achieved: {result.verification_achieved}")
-    print(f"journal: {result.journal}")
-    if result.dry_run:
-        print("dry run: no files were written to the device")
-    elif result.verify_only:
-        print("verify-only: no files were pushed")
-    print("runtime verified: no")
+    else:
+        print(f"route: {result.route}")
+        print(f"target: {result.target}")
+        print(f"game root: {result.game_root}")
+        print(f"files planned: {result.files_planned}  bytes: {result.bytes_planned}")
+        print(f"files pushed: {result.files_pushed}  skipped: {result.files_skipped}")
+        print(f"transfer complete: {result.transfer_complete}")
+        print(f"verification requested: {result.verification_requested}")
+        print(f"verification achieved: {result.verification_achieved}")
+        if result.config_root:
+            print(f"config root: {result.config_root}")
+        print(f"journal: {result.journal}")
+        if result.dry_run:
+            print("dry run: no files were written to the device")
+        elif result.verify_only:
+            print("verify-only: no files were pushed")
+        print("runtime verified: no")
+    if result.cancelled or (not result.transfer_complete and not result.dry_run):
+        return 1
     return 0
 
 

@@ -31,7 +31,8 @@ from ..packaging.transferplan import (
     load_auxiliary_files,
     load_transfer_plan,
 )
-from ..packaging.transport import TransferRefused
+from ..packaging.transport import TransferRefused, TransportError
+from ..paths import is_launcher_owned_config_path, posix_paths_overlap
 
 CONFIG_PLAN = "config-plan.json"
 MANUAL_TRANSFER = "manual-transfer.json"
@@ -177,6 +178,26 @@ def plan_deploy(bundle_dir: str | Path) -> DeployPlan:
     except PlanRefused as exc:
         raise DeployError(exc.code, str(exc)) from exc
     config_root, config_files = _load_config_files(bundle)
+    if config_root is not None and is_launcher_owned_config_path(config_root):
+        raise DeployError(
+            "config_root_launcher_owned",
+            (
+                f"config directory {config_root!r} is the launcher's own user "
+                "config location; regenerate the bundle with a tool-owned "
+                "sibling config directory"
+            ),
+        )
+    if config_root is not None and posix_paths_overlap(
+        target_root.rstrip("/"), config_root
+    ):
+        raise DeployError(
+            "config_target_overlap",
+            (
+                f"config directory {config_root!r} overlaps the target root "
+                f"{target_root.rstrip('/')!r}; the config directory must be a "
+                "separate tool-owned sibling"
+            ),
+        )
     return DeployPlan(
         bundle_dir=bundle,
         payload_root=payload_root,
@@ -197,6 +218,7 @@ def deploy_bundle(
     verification: str = "sizes",
     reserve_bytes: int = 0,
     replace_recognized: bool = False,
+    transport: str | None = None,
     dry_run: bool = False,
     verify_only: bool = False,
     game_root: str | None = None,
@@ -215,6 +237,8 @@ def deploy_bundle(
         )
     if verification not in ("sizes", "full"):
         raise DeployError("verification_level", f"unknown level {verification!r}")
+    if transport is not None and transport not in ("usb", "wireless"):
+        raise DeployError("transport_invalid", f"unknown transport {transport!r}")
     if isinstance(adb_command, str):
         adb = (adb_command,)
     else:
@@ -232,6 +256,7 @@ def deploy_bundle(
         verification=verification,
         reserve_bytes=max(int(reserve_bytes), 0),
         replace_recognized=replace_recognized,
+        expected_transport=transport,
         config_root=plan.config_root,
         config_files=plan.config_files,
         dry_run=dry_run,
@@ -244,5 +269,5 @@ def deploy_bundle(
     )
     try:
         return run_deploy(settings)
-    except (TransferRefused, PlanRefused, DeviceError, AdbError) as exc:
+    except (TransferRefused, TransportError, PlanRefused, DeviceError, AdbError) as exc:
         raise DeployError(getattr(exc, "code", "transfer_refused"), str(exc)) from exc

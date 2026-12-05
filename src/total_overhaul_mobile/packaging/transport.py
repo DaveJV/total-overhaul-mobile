@@ -218,6 +218,14 @@ class Transport:
             f"test -d failed ({completed.returncode}): {completed.error_text()}"
         )
 
+    def is_file(self, remote: str) -> bool:
+        completed = self.shell(_quote("test", "-f", remote), timeout=30)
+        if completed.returncode in (0, 1):
+            return completed.returncode == 0
+        raise TransportError(
+            f"test -f failed ({completed.returncode}): {completed.error_text()}"
+        )
+
     def list_dir(self, remote: str) -> list[str]:
         completed = self.shell(
             _quote("ls", "-A", remote),

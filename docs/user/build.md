@@ -64,6 +64,8 @@ Only build keys enter build stage keys. Changing a deploy value such as the targ
 
 The checked-in `config.example.toml` is the authoritative key list. Deploy-only values live in `[deploy]` and never enter a build stage key.
 
+`layout.target_root` is the new scoped game folder the launcher selects, not the launcher's own user-files root. The generated config directory is the non-overlapping sibling `<target_root>-config` by default; the build refuses a config directory that is nested in or otherwise overlaps the target. See [deploy](deploy.md) and [launcher](launcher.md) for the reference layout.
+
 ## Stages
 
 `tom build` drives these stages:

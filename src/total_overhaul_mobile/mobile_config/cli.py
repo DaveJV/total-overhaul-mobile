@@ -3,7 +3,7 @@
 Examples (run from the repository root with ``PYTHONPATH=src``)::
 
     python -m mobile_config generate --summary summary.json \
-        --target-root /storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/data \
+        --target-root /storage/emulated/0/TOM/OpenMW \
         --out C:\\path\\outside\\repo --preset balanced --free-space-gib 77
 
     python -m mobile_config validate --dir C:\\path\\outside\\repo

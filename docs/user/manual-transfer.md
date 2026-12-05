@@ -18,10 +18,10 @@ Copy the assembled payload to the phone's target game folder. Use MTP, a file ma
 
 The target game folder is the folder you select in the launcher. It contains the base game as `Data Files` and the mod layers as immediate siblings named `mod-0000`, `mod-0001`, and so on, in order. Do not select the `Data Files` directory itself.
 
-The reference default for the Andiweli package `com.ast.openmw` is:
+The reference default for the Andiweli package `com.ast.openmw` is a new scoped game folder outside the launcher's own user-files root:
 
 ```text
-/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW
+/storage/emulated/0/TOM/OpenMW
 ```
 
 That is the game folder for the reference profile: it directly contains `Data Files` and the `mod-NNNN` layers. Your build's instructions JSON and deploy report are authoritative if you use a different target root or package.
@@ -29,12 +29,13 @@ That is the game folder for the reference profile: it directly contains `Data Fi
 Copy the generated config bundle to the paths named in the instructions JSON. For a user config override, the reference locations are:
 
 ```text
-config file:   /storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/config/openmw.cfg
+config file:   /storage/emulated/0/TOM/OpenMW-config/openmw.cfg
+game folder:   /storage/emulated/0/TOM/OpenMW
 user files:    /storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW
 engine vfs:    /storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/resources/vfs-mw
 ```
 
-Do not replace the launcher's own global `openmw.cfg` directly. The generated user override is a separate higher-priority config directory loaded with `--config`. See [launcher](launcher.md) for the exact command line and the order rules.
+The config directory is the sibling `<target_root>-config`, not the launcher's own `.../files/OpenMW/config` directory. Create it yourself and copy the generated config there; do not replace the launcher's global `openmw.cfg` or its user config directory. The generated user override is a separate higher-priority config directory loaded with `--config`. See [launcher](launcher.md) for the exact command line and the order rules.
 
 ## Check the copy
 
@@ -63,6 +64,7 @@ The following differ:
 - Manual transfer has no persistent transfer journal and no automatic resume.
 - Manual transfer has no on-device `find`/`stat` coverage check and no device `sha256sum` mode.
 - Manual transfer cannot use `--replace-recognized`; if you overwrite a previous installation, you are doing it yourself with your own tools.
+- A manual copy has no `.tom-install.json` or `.tom-config.json` marker. A later automated deploy to the same target or config directory refuses to adopt the unmarked directory (`target_not_owned` or `config_not_owned`) instead of overwriting it. Use a new target, or remove the manual copy with your own tools first.
 
 ## If the copy is interrupted
 

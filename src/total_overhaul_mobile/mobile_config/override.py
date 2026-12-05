@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from ..paths import posix_is_within, posix_paths_overlap
 from .paths import (
     TargetLayout,
     TargetPathError,
@@ -55,7 +56,47 @@ LAUNCHER_SETTINGS_CONTENT = "launcher-settings.omwscripts"
 OPTIONAL_FONT_DATA_COMPONENT = "fontsize"
 
 def default_user_config_dir(package: str) -> str:
+    """Return the launcher-owned user config directory.
+
+    The converter never writes here.  It is kept as a documented reference for
+    the launcher's own ``--config`` directory and for rollback instructions.
+    """
+
     return f"/storage/emulated/0/Android/data/{package}/files/OpenMW/config"
+
+
+def default_owned_config_dir(target_root: str) -> str:
+    """Return the tool-owned config directory beside the scoped game root.
+
+    The deployer claims this directory with its own marker and refuses to write
+    into any pre-existing directory without that marker.  It is intentionally a
+    sibling of the game root, never a child, so payload verification and config
+    installation cannot collide.
+    """
+
+    root = target_root.rstrip("/")
+    parent, _, name = root.rpartition("/")
+    if not parent or not name:
+        raise TargetPathError(
+            f"target root cannot host a sibling config directory: {target_root!r}"
+        )
+    return f"{parent}/{name}-config"
+
+
+def _check_config_placement(target_root: str, config_dir: str, app_files: str, user_files: str) -> None:
+    if posix_paths_overlap(target_root, config_dir):
+        raise TargetPathError(
+            f"config directory {config_dir!r} overlaps the game root {target_root!r}"
+        )
+    for label, owned in (
+        ("launcher app-private files", app_files),
+        ("launcher user-files root", user_files),
+    ):
+        if posix_is_within(config_dir, owned):
+            raise TargetPathError(
+                f"config directory {config_dir!r} is inside the {label} {owned!r}; "
+                "choose a tool-owned directory outside launcher-owned storage"
+            )
 
 
 def default_user_files_dir(package: str) -> str:
@@ -113,7 +154,9 @@ class OverridePlan:
             "target_filename": "openmw.cfg",
             "install_note": (
                 "Copy this candidate to <config_dir>/openmw.cfg on the device; "
-                "OpenMW always loads a directory's openmw.cfg."
+                "OpenMW always loads a directory's openmw.cfg. <config_dir> is a "
+                "tool-owned sibling of the game folder, never the launcher's own "
+                "user config directory."
             ),
             "replace": list(self.replace),
             "replace_config": False,
@@ -181,11 +224,12 @@ def build_override(
 ) -> OverridePlan:
     """Build the user ``openmw.cfg`` candidate and its command-line fallback."""
     app_files = app_files_dir or default_app_files_dir(package)
-    config_dir = user_config_dir or default_user_config_dir(package)
     user_files = user_files_dir or default_user_files_dir(package)
+    config_dir = user_config_dir or default_owned_config_dir(layout.root)
     _require_posix_directory(app_files, "app files dir")
     _require_posix_directory(config_dir, "user config dir")
     _require_posix_directory(user_files, "user files dir")
+    _check_config_placement(layout.root, config_dir, app_files, user_files)
 
     vfs_mw = f"{user_files}/{VFS_MW_RELATIVE}"
     launcher_data = _launcher_data(app_files)
@@ -260,11 +304,12 @@ def build_explicit_override(
     """
     _require_posix_directory(target_root, "target root")
     app_files = app_files_dir or default_app_files_dir(package)
-    config_dir = user_config_dir or default_user_config_dir(package)
     user_files = user_files_dir or default_user_files_dir(package)
+    config_dir = user_config_dir or default_owned_config_dir(target_root)
     _require_posix_directory(app_files, "app files dir")
     _require_posix_directory(config_dir, "user config dir")
     _require_posix_directory(user_files, "user files dir")
+    _check_config_placement(target_root, config_dir, app_files, user_files)
 
     errors: list[str] = []
     warnings: list[str] = []

@@ -15,17 +15,25 @@ The launcher discovers the base game as a directory named `Data Files` plus ever
 
 The order of the `mod-NNNN` directories is the load order. Do not sort, rename, or flatten them. Do not select the `Data Files` directory itself as the game folder; select its parent.
 
-For the reference profile with package `com.ast.openmw`, the exact game folder is:
+For the reference profile with package `com.ast.openmw`, the exact game folder is a new scoped directory outside the launcher's own user-files root:
 
 ```text
-/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW
+/storage/emulated/0/TOM/OpenMW
 ```
 
 The base game is then at:
 
 ```text
-/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/Data Files
+/storage/emulated/0/TOM/OpenMW/Data Files
 ```
+
+The launcher's user-files root remains:
+
+```text
+/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW
+```
+
+The converter reads the launcher-owned `resources/vfs-mw` below that root for the generated override. It never writes the launcher's own config directory or launcher settings, and the generated config directory is always a sibling of the scoped target, not part of that root.
 
 The launcher's game check also expects `Morrowind.ini` in the game root. That file is outside the data-directory layout, so confirm it is present rather than assuming the payload contains it. If it is missing, copy it from your own Morrowind installation.
 
@@ -33,29 +41,27 @@ If you chose a different scoped installation directory under your game root, use
 
 ## The command line
 
-The generated user override is loaded from a separate config directory that has higher priority than the launcher's global file. The exact reference command line is:
+The generated user override is loaded from a separate tool-owned config directory that has higher priority than the launcher's global file. The exact reference command line is:
 
 ```text
---config "/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/config"
+--config "/storage/emulated/0/TOM/OpenMW-config"
 ```
 
-Set this in the launcher's Command line preference. The launcher builds its argument list as `--resources <path> <commandLine>`. It forwards the preference only when the string contains `--`, which the generated value does. For a different package, the config directory is:
-
-```text
-/storage/emulated/0/Android/data/<package>/files/OpenMW/config
-```
+Set this in the launcher's Command line preference. The launcher builds its argument list as `--resources <path> <commandLine>`. It forwards the preference only when the string contains `--`, which the generated value does. For a different target root, the config directory is the non-overlapping sibling `<target_root>-config`; the deploy report and generated instructions give the exact value.
 
 The related reference paths are:
 
 | Purpose | Reference path |
 |---|---|
-| Game folder selected in the launcher | `/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW` |
-| User config override directory | `/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/config` |
-| User files root | `/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW` |
-| Engine `vfs-mw` data directory | `/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/resources/vfs-mw` |
-| App-private files root | `/data/user/0/com.ast.openmw/files` |
+| Game folder selected in the launcher | `/storage/emulated/0/TOM/OpenMW` |
+| Tool-owned user config override directory | `/storage/emulated/0/TOM/OpenMW-config` |
+| User files root (launcher-owned; never written) | `/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW` |
+| Engine `vfs-mw` data directory (read only) | `/storage/emulated/0/Android/data/com.ast.openmw/files/OpenMW/resources/vfs-mw` |
+| App-private files root (launcher-owned) | `/data/user/0/com.ast.openmw/files` |
 
-Install the generated `openmw.cfg` as `<user config dir>/openmw.cfg`. OpenMW always loads a directory's `openmw.cfg` when that directory is passed with `--config`. The generated `settings.cfg` and the rest of the bundle follow the paths in the build's instructions JSON.
+Install the generated `openmw.cfg` as `<tool-owned config dir>/openmw.cfg`. OpenMW always loads a directory's `openmw.cfg` when that directory is passed with `--config`. The generated `settings.cfg` and the rest of the bundle follow the paths in the build's instructions JSON. The config directory is claimed with `.tom-config.json`; a pre-existing non-empty directory without that marker is never written.
+
+OpenMW writes runtime settings such as `settings.cfg` into the last `--config` directory. In this layout that is the tool-owned directory, not the launcher's own config directory. A later deploy refuses changed owned config files unless you pass `--replace-recognized` and confirm, and it backs them up on the host first.
 
 Setting the Command line preference is a write to app-private launcher settings. The converter does not perform that write during a normal build, and it does not claim that the preference has been applied. Do it yourself in the launcher, or use a separately authorized deployment step.
 
@@ -104,7 +110,7 @@ The generated `settings.cfg` is limited to whitelisted keys the launcher does no
 ## First launch
 
 1. Confirm the game folder contains `Data Files`, the ordered `mod-NNNN` directories, and `Morrowind.ini`.
-2. Confirm the user config directory contains the generated `openmw.cfg`, and that the launcher Command line preference points at that directory.
+2. Confirm the tool-owned config directory (`<target_root>-config`) contains the generated `openmw.cfg` and `.tom-config.json`, and that the launcher Command line preference points at that directory.
 3. Start the launcher, confirm it sees the game folder, and start the game.
 4. Inspect `openmw.log` for the loaded config file, the data directories in order, and the final content list. The log should show the `vfs-mw` layer before the base game and the mod layers.
 5. Expect the first start to take noticeably longer than later starts. The reference report was about two minutes on a Galaxy S24 Ultra, with smooth gameplay afterward. Your device and storage can differ.
@@ -113,11 +119,11 @@ The first-run wizard may add data directories or content. The pinned launcher's 
 
 ## Rollback
 
-The converter never modifies or deletes your previous installation or saves. To stop using this profile:
+The converter never modifies or deletes your previous installation, the launcher's own user config directory, or your saves. To stop using this profile:
 
-1. In the launcher, clear the Command line preference or point it at your previous config directory.
+1. In the launcher, clear the Command line preference or point it at your previous config directory. The generated `--config` value points at the tool-owned `<target_root>-config` directory, which is separate from the launcher's own config directory.
 2. Select your previous game folder in the launcher.
-3. Leave the new scoped installation in place until you have confirmed you no longer need it, then remove only that scoped directory with your own tools.
+3. Leave the new scoped installation and its sibling config directory in place until you have confirmed you no longer need them, then remove only those directories with your own tools.
 
 Do not delete the launcher's data, your saves, or unrelated shared storage while rolling back.
 
