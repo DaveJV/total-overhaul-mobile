@@ -50,12 +50,45 @@ class SelectorTests(unittest.TestCase):
             transport = open_transport(SERIAL, mock_root=temp, capacity_bytes=10_000)
             self.assertIsInstance(transport, MockAdbTransport)
 
+    def test_transfer_requires_configured_game_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            transport = open_transport(SERIAL, mock_root=temp, capacity_bytes=10_000)
+            with self.assertRaises(TransferRefused):
+                ResumableTransfer(transport, Path(temp) / "journal.json", SCOPE)
+
+    def test_transfer_scope_must_equal_configured_game_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            transport = open_transport(SERIAL, mock_root=temp, capacity_bytes=10_000)
+            with self.assertRaises(TransferRefused):
+                ResumableTransfer(
+                    transport,
+                    Path(temp) / "journal.json",
+                    SCOPE,
+                    game_root="/storage/emulated/0/OtherGame",
+                )
+
+    def test_configured_game_root_is_normalized(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            transport = open_transport(SERIAL, mock_root=temp, capacity_bytes=10_000)
+            transfer = ResumableTransfer(
+                transport,
+                Path(temp) / "journal.json",
+                SCOPE + "/",
+                game_root=SCOPE,
+            )
+            self.assertEqual(transfer.scope, SCOPE)
+            self.assertEqual(transfer.game_root, SCOPE)
+
 
 class TransferTests(unittest.TestCase):
     def _transfer(self, tmp: Path, capacity: int = 100_000) -> ResumableTransfer:
         transport = open_transport(SERIAL, mock_root=tmp / "device", capacity_bytes=capacity)
         return ResumableTransfer(
-            transport, tmp / "journal.json", SCOPE, chunk_size=256
+            transport,
+            tmp / "journal.json",
+            SCOPE,
+            game_root=SCOPE,
+            chunk_size=256,
         )
 
     def test_full_push_and_readback(self) -> None:

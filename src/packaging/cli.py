@@ -28,6 +28,14 @@ def _parser() -> argparse.ArgumentParser:
     plan = sub.add_parser("plan", help="build a dry-run staging plan")
     plan.add_argument("--manifest", required=True, type=Path)
     plan.add_argument("--order", required=True, type=Path)
+    plan.add_argument(
+        "--layout",
+        "--config-plan",
+        dest="layout",
+        required=True,
+        type=Path,
+        help="config-plan.json from mobile-config (target.layout.mappings)",
+    )
     plan.add_argument("--serial", required=True)
     plan.add_argument(
         "--free-bytes",
@@ -97,6 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest_path=args.manifest,
         order_path=args.order,
         device_serial=args.serial,
+        layout_path=args.layout,
         policy=policy,
         target_filesystem=target,
         compatibility=compatibility,
@@ -115,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"status: {plan.status}")
         print(f"entries: {len(plan.entries)}")
+        print(f"target_root: {plan.target_root or 'unset'}")
         print(f"required_bytes: {plan.required_bytes}")
         print(f"blockers: {len(plan.blockers)}")
         print(f"report: {paths['report']}")

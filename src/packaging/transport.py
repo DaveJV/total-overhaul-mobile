@@ -6,7 +6,9 @@ deployment path is authorized by the integrator.
 
 Mock semantics:
 
-* every remote path must stay under the explicit scope;
+* the transfer scope must equal the exact configured game root from
+  ``config-plan.json``; there is no parent, sibling or arbitrary-folder mode;
+* every remote path must stay under that scope;
 * a failed transfer stops before the failing chunk, leaving the prior bytes on
   the mock device, which is what a resumed ``adb push`` sees;
 * an existing remote file that this transfer did not create is never deleted;
@@ -63,6 +65,15 @@ def _validate_scope(scope: str) -> str:
     if not scope.rstrip("/"):
         raise TransferRefused("remote scope may not be the filesystem root")
     return scope.rstrip("/")
+
+
+def validate_game_root(game_root: str) -> str:
+    """Validate the exact configured game root a transfer may write under."""
+    if not game_root or not game_root.strip():
+        raise TransferRefused(
+            "an exact configured game root is required for transfer"
+        )
+    return _validate_scope(game_root)
 
 
 def _remote_path(scope: str, relative: str) -> str:
@@ -219,14 +230,28 @@ class ResumableTransfer:
         journal_path: str | Path,
         scope: str,
         *,
+        game_root: str | None = None,
         chunk_size: int = 65536,
         reserve_bytes: int = 0,
     ) -> None:
         if not isinstance(transport, MockAdbTransport):
             raise TransferRefused("only the mock transport is supported")
+        if not game_root:
+            raise TransferRefused(
+                "no configured game root was supplied; transfer is restricted to "
+                "the exact target root from config-plan.json"
+            )
+        expected_root = validate_game_root(game_root)
+        resolved_scope = _validate_scope(scope)
+        if resolved_scope != expected_root:
+            raise TransferRefused(
+                f"transfer scope {resolved_scope!r} is not the configured game root "
+                f"{expected_root!r}"
+            )
         self.transport = transport
         self.journal_path = Path(journal_path)
-        self.scope = _validate_scope(scope)
+        self.scope = resolved_scope
+        self.game_root = expected_root
         self.chunk_size = max(chunk_size, 1)
         self.reserve_bytes = reserve_bytes
 

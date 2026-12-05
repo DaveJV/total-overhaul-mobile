@@ -160,6 +160,35 @@ def _free_bytes(path: Path) -> int:
     return shutil.disk_usage(target).free
 
 
+def _find_git_root(path: Path) -> Path | None:
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    for candidate in [probe, *probe.parents]:
+        if (candidate / ".git").exists():
+            return candidate
+    return None
+
+
+def _preflight_path_length(root: Path, entries: list[PlanEntry], limit: int) -> None:
+    """Refuse a staging tree whose deepest output would exceed the host limit."""
+    base = os.path.abspath(str(root))
+    if len(base) >= limit:
+        raise StagingRefused(
+            f"staging root path is {len(base)} characters, limit {limit}: {base}"
+        )
+    for entry in entries:
+        candidate = os.path.abspath(
+            os.path.join(base, *entry.output_path.replace("\\", "/").split("/"))
+        )
+        # Leave room for the atomic part suffix used during a copy.
+        if len(candidate) + len(PART_SUFFIX) > limit:
+            raise StagingRefused(
+                f"staging path would be {len(candidate) + len(PART_SUFFIX)} "
+                f"characters, limit {limit}: {candidate}"
+            )
+
+
 def _assert_independent(source: Path, destination: Path) -> None:
     try:
         if os.path.samefile(source, destination):
@@ -196,10 +225,19 @@ def assemble(
     fail_after: int | None = None,
     free_bytes: int | Callable[[], int] | None = None,
     reserve_bytes: int = 0,
+    max_path_length: int = 259,
 ) -> StagingResult:
     """Plan or perform local staging.  Writes only when all gates pass."""
     root = Path(staging_root).expanduser()
     result = StagingResult(dry_run=dry_run, staging_root=str(root))
+
+    repository = _find_git_root(root)
+    if repository is not None:
+        raise StagingRefused(
+            f"staging root is inside a Git repository ({repository}); generated "
+            f"files must go to explicit staging outside the repository: {root}"
+        )
+    _preflight_path_length(root, plan.entries, max_path_length)
 
     if dry_run:
         for entry in plan.entries:

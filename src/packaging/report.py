@@ -21,6 +21,7 @@ def render_report(plan: StagingPlan) -> str:
     lines.append("")
     lines.append(f"Generated: {plan.generated_at}  ")
     lines.append(f"Target device: `{plan.device_serial}`  ")
+    lines.append(f"Target game root: `{plan.target_root or 'unset'}`  ")
     lines.append(f"Status: **{plan.status}**  ")
     lines.append("Gate certification: **not certified** (G0/G0.5 remain provisional)  ")
     lines.append("Deployment enabled: **false**")
@@ -66,6 +67,12 @@ def render_report(plan: StagingPlan) -> str:
         f"content: {len(plan.content_order)}; "
         f"groundcover: {len(plan.groundcover_order)}."
     )
+    if plan.layer_order:
+        lines.append("")
+        lines.append("Ordered target layers: " + ", ".join(
+            f"`{item['target_relative']}` ({item['kind']})"
+            for item in plan.layer_order[:16]
+        ) + (" ..." if len(plan.layer_order) > 16 else ""))
     if plan.archive_order:
         lines.append("")
         lines.append("Archives in declared order: " + ", ".join(
@@ -116,15 +123,69 @@ def render_report(plan: StagingPlan) -> str:
         lines.append(f"| Missing files | {len(coverage.get('missing_files', []))} |")
         lines.append("")
 
-    if plan.omissions:
-        lines.append("## Authorized omissions")
+    if plan.excluded_engine_assets:
+        lines.append("## Excluded desktop engine assets")
         lines.append("")
-        for item in plan.omissions:
+        lines.append(
+            f"{len(plan.excluded_engine_assets)} PC engine-owned asset(s) are never "
+            "transferred; the Android app provides its own resources."
+        )
+        lines.append("")
+        for item in plan.excluded_engine_assets[:10]:
             lines.append(
-                f"- `{item['relative_path']}` ({item['bytes']} bytes), approved by "
-                f"{item['approved_by']}: {item['reason']}"
+                f"- `{item['relative_path']}` ({item['kind']}, {item['bytes']} bytes): "
+                f"{item['reason']}"
+            )
+        if len(plan.excluded_engine_assets) > 10:
+            lines.append(f"- ... {len(plan.excluded_engine_assets) - 10} more")
+        lines.append("")
+
+    if plan.omission_requests:
+        lines.append("## Deferred omission requests")
+        lines.append("")
+        lines.append(
+            f"{len(plan.omission_requests)} requested omission(s) are not applied; "
+            "every row is retained until device proof exists."
+        )
+        lines.append("")
+        for item in plan.omission_requests:
+            lines.append(
+                f"- `{item['relative_path']}` ({item['bytes']} bytes); "
+                f"authorization present: {item['authorization_present']}; "
+                f"applied: false"
             )
         lines.append("")
+
+    projection = plan.shadow_projection
+    if projection:
+        lines.append("## Shadow omission projection (conditional only)")
+        lines.append("")
+        lines.append(
+            f"Target folding mode: `{projection.get('target_filesystem_mode')}`; "
+            f"structural candidates: {projection.get('conditional_count', 0)}; "
+            f"fully eligible: {projection.get('eligible_count', 0)}; "
+            f"no omission applied: true"
+        )
+        lines.append("")
+        if projection.get("candidates"):
+            lines.append("| Shadowed asset | Winner | Missing proof |")
+            lines.append("|---|---|---|")
+            for item in projection["candidates"][:20]:
+                lines.append(
+                    f"| `{item['relative_path']}` | "
+                    f"`{item['winner_relative_path']}` | "
+                    f"{', '.join(item['required_proofs']) or 'none'} |"
+                )
+            lines.append("")
+        withheld = projection.get("withheld") or []
+        if withheld:
+            lines.append(f"{len(withheld)} shadowed row(s) are withheld from the projection:")
+            for item in withheld[:10]:
+                lines.append(
+                    f"- `{item['relative_path']}`: "
+                    f"{', '.join(item['disqualifiers'])}"
+                )
+            lines.append("")
 
     lines.append("## Blockers")
     lines.append("")

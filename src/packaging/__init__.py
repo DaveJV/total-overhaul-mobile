@@ -7,14 +7,21 @@ transport only, and actual deployment is refused.
 
 Policy fixed by ``docs/design.md`` and the packaging brief:
 
+* target layer directories come verbatim from mobile-config's
+  ``target.layout.mappings``; packaging never flattens or reorders them;
+* desktop engine ``resources/vfs`` / ``resources/vfs-mw`` assets and PC builtin
+  scripts are excluded and never transferred;
 * whole BSA archives are copied byte-for-byte; no member extraction or repack;
 * an ``effective`` manifest winner never authorizes omission by itself;
-* every omission needs explicit plugin-reference and target-filesystem proofs;
+* shadow omission remains a dry-run conditional projection; no omission is
+  applied until target-filesystem and both-engine lookup proof exists;
 * unresolved target-fold collisions, unknown compatibility and unknown target
   filesystem behavior are blockers;
 * the budget target is 40-50 GiB and the hard cap is measured free space minus
   a 10 GiB reserve;
-* mutable outputs are independent copies, never source hardlinks.
+* transfer is restricted to the exact configured game root and is mock-only;
+* mutable outputs are independent copies, never source hardlinks, and staging
+  must live outside the repository.
 """
 
 __version__ = "0.1.0"

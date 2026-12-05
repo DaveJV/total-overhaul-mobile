@@ -36,9 +36,12 @@ class PlanEntry:
     index the exact same physical source at the same target path; they collapse
     to one copy.  Nothing else is merged.
 
-    ``relative_path`` is the manifest path that the engine looks up.  It is
-    never changed for a transform; ``output_path`` is the transformed file on
-    the build machine, not the target name.
+    ``relative_path`` is the manifest path that the engine looks up inside its
+    data directory.  It is never changed for a transform.  ``output_path`` is
+    the staging-relative destination: the ordered target layer directory from
+    ``config-plan.json`` plus ``relative_path``.  ``layer_dir`` records that
+    layer directory separately so a flattened tree can never be mistaken for a
+    correct one.
     """
 
     asset_ids: tuple[str, ...]
@@ -55,6 +58,7 @@ class PlanEntry:
     layer_index: int
     copy_mode: str
     note: str = ""
+    layer_dir: str = ""
 
     def __post_init__(self) -> None:
         if self.role not in ROLES:
@@ -68,7 +72,7 @@ class PlanEntry:
 
     @property
     def target_path(self) -> str:
-        return self.relative_path
+        return self.output_path
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -76,6 +80,8 @@ class PlanEntry:
             "role": self.role,
             "relative_path": self.relative_path,
             "output_path": self.output_path,
+            "target_path": self.target_path,
+            "layer_dir": self.layer_dir,
             "source_path": self.source_path,
             "origin_source_path": self.origin_source_path,
             "kind": self.kind,
@@ -105,6 +111,7 @@ class PlanEntry:
             layer_index=int(data["layer_index"]),
             copy_mode=data["copy_mode"],
             note=data.get("note", ""),
+            layer_dir=data.get("layer_dir", ""),
         )
 
 
@@ -114,12 +121,17 @@ class StagingPlan:
 
     generated_at: str
     device_serial: str
+    target_root: str = ""
     entries: list[PlanEntry] = field(default_factory=list)
     content_order: list[dict[str, Any]] = field(default_factory=list)
     groundcover_order: list[dict[str, Any]] = field(default_factory=list)
     archive_order: list[dict[str, Any]] = field(default_factory=list)
     layer_order: list[dict[str, Any]] = field(default_factory=list)
     omissions: list[dict[str, Any]] = field(default_factory=list)
+    omission_requests: list[dict[str, Any]] = field(default_factory=list)
+    excluded_engine_assets: list[dict[str, Any]] = field(default_factory=list)
+    shadow_projection: dict[str, Any] = field(default_factory=dict)
+    layout: dict[str, Any] = field(default_factory=dict)
     required_bytes: int = 0
     budget: dict[str, Any] = field(default_factory=dict)
     hash_coverage: dict[str, Any] = field(default_factory=dict)
@@ -160,6 +172,7 @@ class StagingPlan:
             "plan_schema": PLAN_SCHEMA,
             "generated_at": self.generated_at,
             "device_serial": self.device_serial,
+            "target_root": self.target_root,
             "status": self.status,
             "gate_status": self.gate_status,
             "deployment_enabled": False,
@@ -176,6 +189,10 @@ class StagingPlan:
             "archive_order": self.archive_order,
             "layer_order": self.layer_order,
             "omissions": self.omissions,
+            "omission_requests": self.omission_requests,
+            "excluded_engine_assets": self.excluded_engine_assets,
+            "shadow_projection": self.shadow_projection,
+            "layout": self.layout,
             "blockers": [blocker.to_json() for blocker in self.blockers],
             "warnings": self.warnings,
             "limitations": self.limitations,
@@ -191,12 +208,17 @@ class StagingPlan:
         return cls(
             generated_at=data["generated_at"],
             device_serial=data["device_serial"],
+            target_root=data.get("target_root", ""),
             entries=[PlanEntry.from_json(item) for item in data.get("entries", [])],
             content_order=list(data.get("content_order", [])),
             groundcover_order=list(data.get("groundcover_order", [])),
             archive_order=list(data.get("archive_order", [])),
             layer_order=list(data.get("layer_order", [])),
             omissions=list(data.get("omissions", [])),
+            omission_requests=list(data.get("omission_requests", [])),
+            excluded_engine_assets=list(data.get("excluded_engine_assets", [])),
+            shadow_projection=dict(data.get("shadow_projection", {})),
+            layout=dict(data.get("layout", {})),
             required_bytes=int(data.get("required_bytes", 0)),
             budget=dict(data.get("budget", {})),
             hash_coverage=dict(data.get("hash_coverage", {})),
