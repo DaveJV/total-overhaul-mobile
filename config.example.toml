@@ -1,0 +1,13 @@
+[source]
+config = "PATH_TO_OPENMW_CFG"
+mod_root = "PATH_TO_MOD_ROOT"
+# The inventory resolves actual data paths from the cfg.
+
+[target]
+engine = "OpenMW Android"
+device_serial = "EXPLICIT_ADB_SERIAL"
+budget_gib = 50
+reserve_gib = 10
+
+[output]
+staging = "PATH_OUTSIDE_REPO"
