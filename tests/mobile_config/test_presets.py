@@ -79,6 +79,17 @@ class ResolutionTests(unittest.TestCase):
         self.assertEqual(prefs["gs_groundcover_density"], "0.50")
         self.assertEqual(prefs["pref_handheld_mode"], "false")
         self.assertEqual(prefs["pref_shadersDir_v2"], "none")
+        self.assertEqual(prefs["pref_textureShrinking_v2"], "high")
+
+    def test_libgl_shrink_is_preset_specific(self) -> None:
+        expected = {"battery": "high", "balanced": "medium", "quality": "low"}
+        for key, value in expected.items():
+            with self.subTest(preset=key):
+                resolution = resolve_preset(PRESETS[key])
+                self.assertEqual(
+                    resolution.launcher_recommendations["pref_textureShrinking_v2"],
+                    value,
+                )
 
     def test_battery_is_stricter_than_quality(self) -> None:
         battery = resolve_preset(BATTERY, include_defaults_overrides=True)

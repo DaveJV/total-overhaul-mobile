@@ -12,7 +12,7 @@ from packaging.assembler import (
 )
 from packaging.model import Blocker, PlanEntry, StagingPlan
 
-from fixtures import sha256_bytes, write_file
+from pkg_fixtures import sha256_bytes, write_file
 
 
 def entry(
@@ -205,6 +205,50 @@ class AssemblerTests(unittest.TestCase):
                     dry_run=False,
                     allow_write=True,
                     free_bytes=1,
+                )
+
+    def test_layer_prefixed_output_is_staged_under_its_layer(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            data = b"layered-bytes"
+            source = write_file(tmp, "src/Textures/a.dds", data)
+            plan = StagingPlan(
+                generated_at="2026-12-05T00:00:00Z",
+                device_serial="TEST-SERIAL",
+                entries=[
+                    entry(
+                        target="mod-0000/Textures/a.dds",
+                        source=source,
+                        data=data,
+                    )
+                ],
+                required_bytes=len(data),
+            )
+            staging = tmp / "staging"
+            assemble(plan, staging, dry_run=False, allow_write=True)
+            self.assertEqual(
+                (staging / "mod-0000" / "Textures" / "a.dds").read_bytes(), data
+            )
+            self.assertFalse((staging / "Textures").exists())
+
+    def test_staging_root_inside_repository_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            plan, _ = simple_plan(tmp)
+            repository = Path(__file__).resolve().parents[2]
+            with self.assertRaises(StagingRefused):
+                assemble(plan, repository / ".staging-should-not-exist", dry_run=True)
+
+    def test_staging_path_length_preflight(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            plan, _ = simple_plan(tmp)
+            with self.assertRaises(StagingRefused):
+                assemble(
+                    plan,
+                    tmp / "staging",
+                    dry_run=True,
+                    max_path_length=10,
                 )
 
     def test_transport_and_assembler_never_create_links(self) -> None:

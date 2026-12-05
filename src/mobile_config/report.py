@@ -119,6 +119,25 @@ def render_report(plan: dict) -> str:
             lines.append(f"- `{item['source_path']}`: {item['reason']}")
         lines.append("")
 
+    storage = target.get("storage_evidence") or {}
+    if storage:
+        lines.append("### Target storage probe")
+        lines.append("")
+        lines.append(
+            _table(
+                [
+                    ["Phone free space", f"{storage.get('phone_free_gib')} GiB"],
+                    ["App data directory present", str(storage.get("app_data_dir_present")).lower()],
+                    ["DCIM case probe", "both /sdcard/DCIM and /sdcard/dcim resolve"],
+                    ["Device proof", storage.get("device_proof", "pending")],
+                ],
+                ["Item", "Value"],
+            )
+        )
+        lines.append("")
+        lines.append(storage.get("note", ""))
+        lines.append("")
+
     content = plan["content"]
     lines.append("## Content, groundcover and archives")
     lines.append("")
@@ -168,6 +187,38 @@ def render_report(plan: dict) -> str:
         "(resolution x/y are launcher-owned and are not written)."
     )
     lines.append("")
+
+    texture = plan.get("texture_policy") or {}
+    if texture:
+        lines.append("### Texture policy")
+        lines.append("")
+        lines.append(
+            _table(
+                [
+                    ["Tier", texture.get("tier")],
+                    ["Allowed tiers", ", ".join(texture.get("allowed_tiers", []))],
+                    ["Mips", texture.get("mip_policy")],
+                    ["Resampling", texture.get("resampling")],
+                    ["Preserved semantics", ", ".join(texture.get("preserve_semantics", []))],
+                    ["Accepted formats", ", ".join(texture.get("formats", []))],
+                    ["Runtime verified", str(texture.get("runtime_verified")).lower()],
+                ],
+                ["Item", "Value"],
+            )
+        )
+        lines.append("")
+        lines.append(texture.get("note", ""))
+        lines.append("")
+
+    saves = plan.get("saves") or {}
+    if saves:
+        lines.append("### Saves policy")
+        lines.append("")
+        lines.append(
+            f"PC saves copied: **{str(saves.get('pc_saves_copied')).lower()}**. "
+            f"{saves.get('reason', '')}"
+        )
+        lines.append("")
     keys = [
         ("Camera", "viewing distance"),
         ("Cells", "preload cell cache max"),
@@ -287,6 +338,84 @@ def render_report(plan: dict) -> str:
         )
         lines.append("")
 
+    override = plan.get("override") or {}
+    if override:
+        lines.append("## User-config override candidate")
+        lines.append("")
+        lines.append(
+            "Status: source-derived candidate only. Runtime precedence and the "
+            "launcher preference are **not** verified on a device."
+        )
+        lines.append("")
+        lines.append(
+            _table(
+                [
+                    ["Mechanism", override.get("mechanism")],
+                    ["Command-line preference", override.get("commandline_value")],
+                    ["Config directory", override.get("config_dir")],
+                    ["Target filename", override.get("target_filename")],
+                    ["replace directives", ", ".join(override.get("replace", []))],
+                    ["replace=config", str(override.get("replace_config")).lower()],
+                    ["Launcher data preserved", ", ".join(override.get("preserved_launcher_data", []))],
+                    ["Launcher content preserved", ", ".join(override.get("preserved_launcher_content", []))],
+                    ["Runtime verified", str(override.get("runtime_verified")).lower()],
+                    ["Device write required", str(override.get("device_write_required")).lower()],
+                ],
+                ["Item", "Value"],
+            )
+        )
+        lines.append("")
+        lines.append("Source evidence:")
+        lines.append("")
+        for item in override.get("source_evidence", []):
+            lines.append(f"- {item}")
+        lines.append("")
+        lines.append(
+            "The override repeats the launcher-injected handheld, launcher-settings "
+            "and cheats data/content layer because `replace=content` and "
+            "`replace=data` would otherwise remove it. `replace=config` is never "
+            "emitted."
+        )
+        lines.append("")
+
+    shrink = plan.get("libgl_shrink") or {}
+    if shrink:
+        lines.append("## LIBGL_SHRINK")
+        lines.append("")
+        lines.append(
+            _table(
+                [
+                    ["Launcher preference", shrink.get("preference")],
+                    ["Selected", shrink.get("selected")],
+                    ["Environment value", shrink.get("env_value")],
+                    ["Configurable", str(shrink.get("configurable")).lower()],
+                    ["Launcher owned", str(shrink.get("launcher_owned")).lower()],
+                    ["Runtime verified", str(shrink.get("runtime_verified")).lower()],
+                ],
+                ["Item", "Value"],
+            )
+        )
+        lines.append("")
+        lines.append(shrink.get("note", ""))
+        lines.append("")
+
+    packaging = plan.get("packaging") or {}
+    if packaging:
+        lines.append("## Packaging notes")
+        lines.append("")
+        lines.append(
+            f"Engine-owned source directories excluded from the payload: "
+            f"{len(packaging.get('engine_owned_sources', []))}. "
+            f"Mappings schema: {packaging.get('mappings_schema')}."
+        )
+        lines.append("")
+        for item in packaging.get("engine_owned_sources", []):
+            lines.append(
+                f"- `{item['source_path']}`: classification `{item['classification']}`, "
+                f"include_in_payload={str(item['include_in_payload']).lower()}"
+            )
+        lines.append("")
+
     budget = plan["budget"]
     lines.append("## Budget")
     lines.append("")
@@ -379,6 +508,14 @@ def render_report(plan: dict) -> str:
     lines.append(
         "- Exact plugin-list parity cannot be claimed while the launcher appends "
         "launcher-settings content and owns the mod database order."
+    )
+    lines.append(
+        "- The 1024 texture tier is policy only; no DDS was resampled, transformed "
+        "or omitted here."
+    )
+    lines.append(
+        "- The override candidate is not runtime verified and no launcher "
+        "preference was written."
     )
     lines.append(
         "- No device install, launch, transfer, save or thermal test was performed."

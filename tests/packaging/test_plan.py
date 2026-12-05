@@ -11,14 +11,17 @@ from packaging.model import StagingPlan
 from packaging.omissions import AuthorizationBook
 from packaging.plan import PlanRequest, build_plan
 
-from fixtures import (
+from pkg_fixtures import (
+    TARGET_ROOT,
     complete_authorization,
     container_row,
+    default_mappings,
     loose_row,
     member_row,
     sha256_bytes,
     write_authorizations,
     write_compat,
+    write_config_plan,
     write_file,
     write_manifest,
     write_order,
@@ -87,14 +90,26 @@ def make_request(
     verify_hashes: str = "manifest",
     serial: str = SERIAL,
     allow_absolute: bool = False,
+    data_dirs: list[Path | str] | None = None,
+    layout_mappings: list[dict] | None = None,
+    excluded: list[dict] | None = None,
+    engine_vfs_dir: str = "",
 ) -> PlanRequest:
     manifest = write_manifest(tmp / "manifest.jsonl", rows)
+    sources = [str(item) for item in (data_dirs or [tmp / "src"])]
     order = write_order(
         tmp / "order.json",
-        data_dirs=["C:/synthetic/layer1"],
+        data_dirs=sources,
         fallback_archives=list(archives),
         content=list(content),
         groundcover=list(groundcover),
+    )
+    mappings = layout_mappings or default_mappings(sources)
+    layout = write_config_plan(
+        tmp / "config-plan.json",
+        mappings=mappings,
+        excluded=excluded,
+        engine_vfs_dir=engine_vfs_dir,
     )
     if target_mode is None:
         target = TargetFilesystem.unknown()
@@ -125,6 +140,7 @@ def make_request(
         manifest_path=manifest,
         order_path=order,
         device_serial=serial,
+        layout_path=layout,
         policy=policy or small_policy(),
         target_filesystem=target,
         compatibility=clearance,
@@ -160,8 +176,14 @@ class BasePlanTests(unittest.TestCase):
             )
             self.assertEqual(
                 {entry.target_path for entry in plan.entries},
-                {"Morrowind.bsa", "Morrowind.esm", "Textures/a.dds"},
+                {
+                    "Data Files/Morrowind.bsa",
+                    "Data Files/Morrowind.esm",
+                    "Data Files/Textures/a.dds",
+                },
             )
+            self.assertEqual(plan.target_root, TARGET_ROOT)
+            self.assertTrue(all(entry.layer_dir == "Data Files" for entry in plan.entries))
 
     def test_whole_archive_is_one_container_copy(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -198,8 +220,8 @@ class BasePlanTests(unittest.TestCase):
             plan = build_plan(make_request(tmp, [container, content, winner, shadow]))
             self.assertEqual(codes(plan), [])
             paths = {entry.target_path for entry in plan.entries}
-            self.assertIn("Textures/A.dds", paths)
-            self.assertIn("Textures/a.dds", paths)
+            self.assertIn("Data Files/Textures/A.dds", paths)
+            self.assertIn("Data Files/Textures/a.dds", paths)
             self.assertTrue(
                 any("shadowed rows are retained" in warning for warning in plan.warnings)
             )
@@ -220,7 +242,7 @@ class BasePlanTests(unittest.TestCase):
             )
             plan = build_plan(make_request(tmp, [container, content, asset, duplicate]))
             self.assertEqual(codes(plan), [])
-            matches = [e for e in plan.entries if e.target_path == "Textures/a.dds"]
+            matches = [e for e in plan.entries if e.target_path == "Data Files/Textures/a.dds"]
             self.assertEqual(len(matches), 1)
             self.assertEqual(len(matches[0].asset_ids), 2)
             self.assertEqual(plan.required_bytes, 180)
@@ -245,12 +267,16 @@ class OmissionTests(unittest.TestCase):
                 decision="omit",
             )
             plan = build_plan(make_request(tmp, [container, content, asset, optional]))
-            self.assertIn("omission_unauthorized", codes(plan))
+            self.assertIn("omission_not_authorized_pending_device_proof", codes(plan))
             self.assertIn(
-                "Sound/optional.wav", {entry.target_path for entry in plan.entries}
+                "Data Files/Sound/optional.wav",
+                {entry.target_path for entry in plan.entries},
             )
+            self.assertEqual(plan.omissions, [])
+            self.assertEqual(len(plan.omission_requests), 1)
+            self.assertFalse(plan.omission_requests[0]["applied"])
 
-    def test_omission_with_complete_authorization_is_honoured(self) -> None:
+    def test_omission_with_complete_authorization_is_still_deferred(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             tmp = Path(temp)
             bsa, esm, texture = base_sources(tmp)
@@ -271,12 +297,15 @@ class OmissionTests(unittest.TestCase):
                     auth_items=[complete_authorization(optional.asset_id)],
                 )
             )
-            self.assertEqual(codes(plan), [])
-            self.assertNotIn(
-                "Sound/optional.wav", {entry.target_path for entry in plan.entries}
+            self.assertIn("omission_not_authorized_pending_device_proof", codes(plan))
+            self.assertIn(
+                "Data Files/Sound/optional.wav",
+                {entry.target_path for entry in plan.entries},
             )
-            self.assertEqual(len(plan.omissions), 1)
-            self.assertEqual(plan.required_bytes, 180)
+            self.assertEqual(plan.omissions, [])
+            self.assertTrue(plan.omission_requests[0]["authorization_complete"])
+            self.assertFalse(plan.omission_requests[0]["applied"])
+            self.assertEqual(plan.required_bytes, 200)
 
     def test_omission_with_incomplete_evidence_is_blocked(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -297,10 +326,12 @@ class OmissionTests(unittest.TestCase):
             plan = build_plan(
                 make_request(tmp, [container, content, asset, optional], auth_items=[item])
             )
-            self.assertIn("omission_evidence_incomplete", codes(plan))
+            self.assertIn("omission_not_authorized_pending_device_proof", codes(plan))
             self.assertIn(
-                "Sound/optional.wav", {entry.target_path for entry in plan.entries}
+                "Data Files/Sound/optional.wav",
+                {entry.target_path for entry in plan.entries},
             )
+            self.assertFalse(plan.omission_requests[0]["authorization_complete"])
 
     def test_effective_winner_cannot_be_omitted(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -323,7 +354,10 @@ class OmissionTests(unittest.TestCase):
                 )
             )
             self.assertIn("omit_effective_winner", codes(plan))
-            self.assertIn("Textures/win.dds", {e.target_path for e in plan.entries})
+            self.assertIn(
+                "Data Files/Textures/win.dds",
+                {e.target_path for e in plan.entries},
+            )
 
     def test_required_plugin_cannot_be_omitted(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -341,7 +375,9 @@ class OmissionTests(unittest.TestCase):
                 )
             )
             self.assertIn("omit_required_plugin", codes(plan))
-            self.assertIn("Morrowind.esm", {e.target_path for e in plan.entries})
+            self.assertIn(
+                "Data Files/Morrowind.esm", {e.target_path for e in plan.entries}
+            )
 
 
 class ArchiveTests(unittest.TestCase):
@@ -355,7 +391,8 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(codes(plan), [])
             self.assertEqual(plan.required_bytes, 180)
             self.assertNotIn(
-                "meshes/m/a.nif", {entry.target_path for entry in plan.entries}
+                "Data Files/meshes/m/a.nif",
+                {entry.target_path for entry in plan.entries},
             )
 
     def test_member_transform_is_refused(self) -> None:
@@ -730,7 +767,9 @@ class TransformTests(unittest.TestCase):
             )
             self.assertEqual(codes(plan), [])
             entry = next(
-                item for item in plan.entries if item.target_path == "Textures/resized.dds"
+                item
+                for item in plan.entries
+                if item.target_path == "Data Files/Textures/resized.dds"
             )
             self.assertEqual(entry.copy_mode, "transform-copy")
             self.assertEqual(entry.bytes, 12)

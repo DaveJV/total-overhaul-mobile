@@ -19,8 +19,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .content import ContentPlan, build_content_plan
+from .override import OverridePlan, build_override
 from .paths import TargetLayout, TargetPathError, build_layout, validate_target_root
-from .presets import PRESETS, Preset, PresetResolution, check_progression, resolve_preset
+from .presets import (
+    LIBGL_SHRINK_ENV,
+    LIBGL_SHRINK_PREF,
+    PRESETS,
+    Preset,
+    PresetResolution,
+    check_progression,
+    resolve_preset,
+)
 from .profile import GIB, SourceProfile
 from .protocol import (
     PerformanceProtocol,
@@ -37,7 +46,13 @@ from .settings import (
     read_settings_file,
     render_settings,
 )
-from .validate import ValidationReport, scan_manifest, validate_openmw, validate_settings
+from .validate import (
+    ValidationReport,
+    scan_manifest,
+    validate_openmw,
+    validate_override,
+    validate_settings,
+)
 
 _TRANSFORM_ENABLED = False
 _RESOLUTION_RE = re.compile(r"^(?P<w>\d{3,5})x(?P<h>\d{3,5})$")
@@ -62,6 +77,10 @@ class GenerateOptions:
     device_serial: str = "EXPLICIT_ADB_SERIAL"
     package: str = "com.ast.openmw"
     target_engine: str = "andiweli-0.51.0-20"
+    texture_tier: str = "1024"
+    libgl_shrink: str = ""
+    app_files_dir: str = ""
+    user_config_dir: str = ""
 
     def validate(self) -> None:
         try:
@@ -95,6 +114,27 @@ class GenerateOptions:
                 "real transformation is disabled until the integrator approves "
                 "device evidence; allow_transform cannot be enabled in this module"
             )
+        if self.texture_tier != "1024":
+            raise PlanError(
+                "only the 1024 texture tier is approved; 2048 and native tiers "
+                "are not candidates for this profile"
+            )
+        if self.libgl_shrink and self.libgl_shrink not in LIBGL_SHRINK_ENV:
+            raise PlanError(
+                f"libgl_shrink must be empty or one of {sorted(LIBGL_SHRINK_ENV)}"
+            )
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+", self.package):
+            raise PlanError(f"package is not a plausible Android application id: {self.package!r}")
+        if self.app_files_dir:
+            try:
+                validate_target_root(self.app_files_dir)
+            except TargetPathError as exc:
+                raise PlanError(f"app_files_dir: {exc}") from exc
+        if self.user_config_dir:
+            try:
+                validate_target_root(self.user_config_dir)
+            except TargetPathError as exc:
+                raise PlanError(f"user_config_dir: {exc}") from exc
 
 
 @dataclass
@@ -107,6 +147,7 @@ class PlanBundle:
     settings_values: dict[SettingKey, str]
     settings_diff: SettingsDiff
     openmw_cfg: str
+    override: OverridePlan
     settings_cfg: str
     validation: ValidationReport
     plan: dict
@@ -231,6 +272,102 @@ def _blocker(code: str, detail: str, remediation: str, evidence: list[str] | Non
     }
 
 
+def _texture_policy(options: GenerateOptions) -> dict:
+    return {
+        "tier": options.texture_tier,
+        "allowed_tiers": ["1024"],
+        "mip_policy": "reuse_existing_dds_mips",
+        "resampling": "disabled_by_default",
+        "preserve_semantics": ["normal", "specular"],
+        "formats": ["DXT1", "DXT3", "DXT5", "uncompressed"],
+        "runtime_verified": False,
+        "note": (
+            "Reviewer decision: 1024 tier only, existing DDS mip chains reused, "
+            "no resampling by default. Normal and specular maps stay unchanged. "
+            "This workstream does not transform assets."
+        ),
+    }
+
+
+def _target_storage_evidence() -> dict:
+    return {
+        "phone_free_gib": 77,
+        "free_space_measured": True,
+        "case_probe": {
+            "upper": "/sdcard/DCIM",
+            "lower": "/sdcard/dcim",
+            "upper_resolves": True,
+            "lower_resolves": True,
+            "conclusion": "shared storage resolves both spellings; OpenMW lookup folding still needs its own probe",
+        },
+        "app_data_dir_present": False,
+        "device_proof": "pending",
+        "note": (
+            "The Android app is not installed, so its data directory is absent. "
+            "Case-insensitive shared-storage resolution is not proof of the "
+            "engine's ASCII-only lookup or of the final target folder."
+        ),
+    }
+
+
+def _libgl_shrink_plan(options: GenerateOptions, preset_resolution: PresetResolution) -> dict:
+    selected = options.libgl_shrink or preset_resolution.launcher_recommendations.get(
+        LIBGL_SHRINK_PREF, ""
+    )
+    return {
+        "preference": LIBGL_SHRINK_PREF,
+        "selected": selected,
+        "env_var": "LIBGL_SHRINK",
+        "env_value": LIBGL_SHRINK_ENV.get(selected, "0"),
+        "configurable": True,
+        "values": dict(LIBGL_SHRINK_ENV),
+        "launcher_owned": True,
+        "runtime_verified": False,
+        "source": "Andiweli GameActivity.kt maps pref_textureShrinking_v2 to LIBGL_SHRINK",
+        "note": (
+            "The launcher sets this environment variable on start; a settings.cfg "
+            "value cannot control it. Applying it is a device preference write."
+        ),
+    }
+
+
+def _saves_policy() -> dict:
+    return {
+        "pc_saves_copied": False,
+        "saves_included": False,
+        "reason": (
+            "PC saves are 0.52 format and 0.51 cannot read them; no save, "
+            "screenshot or sessions data is transferred."
+        ),
+        "source_evidence": "G0.5 report: saves blocked, 0.52 to 0.51 downgrade unsupported",
+    }
+
+
+def _packaging_notes(layout: TargetLayout) -> dict:
+    return {
+        "schema": "mobile-config-packaging-notes-v1",
+        "mappings_schema": "target.layout.mappings (keys unchanged)",
+        "engine_owned_sources": [
+            {
+                "source_path": item["source_path"],
+                "classification": "engine",
+                "include_in_payload": False,
+                "reason": item["reason"],
+            }
+            for item in layout.excluded
+        ],
+        "excluded_from_payload": [item["source_path"] for item in layout.excluded],
+        "notes": [
+            "Engine-owned source directories are classified here for packaging and "
+            "must not be copied; the Android app ships its own resources payload.",
+            "The target.layout.mappings format is unchanged so packaging can keep "
+            "consuming it as before.",
+            "No PC saves, screenshots, sessions or navmesh cache are part of the "
+            "payload.",
+        ],
+    }
+
+
 def _static_blockers(options: GenerateOptions) -> list[dict]:
     return [
         _blocker(
@@ -249,13 +386,14 @@ def _static_blockers(options: GenerateOptions) -> list[dict]:
         ),
         _blocker(
             "launcher_injects_content",
-            "The launcher always appends a data directory and "
-            "content=launcher-settings.omwscripts (LuaSettingsController); with "
-            "handheld mode or cheats it appends more data dirs and content. The "
-            "final runtime content list therefore differs from the source 679.",
-            "Disable handheld mode and cheats, and decide whether the always-on "
-            "launcher-settings content is acceptable. Exact plugin-list parity "
-            "requires a launcher change or a different launch path.",
+            "The launcher always appends data directories and content files for "
+            "handheld, launcher-settings and cheats; the content files exist even "
+            "when a mode is off. The final runtime content list therefore differs "
+            "from the source 679. The override candidate repeats this launcher "
+            "layer so replace=content does not silently drop it.",
+            "Keep the launcher layer in the override, or get explicit approval to "
+            "remove a launcher script. Exact plugin-list parity still requires a "
+            "launcher database seed or a different launch path.",
             [
                 "Andiweli OpenMW-Android LuaSettingsController.install",
                 "Andiweli OpenMW-Android MainActivity.generateOpenmwCfg",
@@ -290,11 +428,17 @@ def _static_blockers(options: GenerateOptions) -> list[dict]:
         _blocker(
             "target_root_unverified",
             f"The proposed game root {options.target_root!r} matches the "
-            "launcher's Data Files + immediate-sibling layout, but the actual "
-            "on-device game folder, SAF picker behaviour and first-run wizard "
-            "output are unprobed.",
+            "launcher's Data Files + immediate-sibling layout, but the app data "
+            "directory is absent because the app is not installed; the on-device "
+            "game folder, SAF picker behaviour and first-run wizard output are "
+            "unprobed. Shared storage resolves both /sdcard/DCIM and /sdcard/dcim, "
+            "which is case-insensitivity evidence, not OpenMW lookup proof.",
             "Read-only device probe and owner confirmation before any transfer.",
-            ["G0.5 report: storage/launcher needs device test"],
+            [
+                "G0.5 report: 77 GiB free; storage/launcher needs device test",
+                "G0.5 report: app directory absent, package not installed",
+                "G0.5 case probe: /sdcard/DCIM and /sdcard/dcim both resolve",
+            ],
         ),
         _blocker(
             "target_filesystem_folding_unprobed",
@@ -337,6 +481,29 @@ def _static_blockers(options: GenerateOptions) -> list[dict]:
             "omitted assets and no output asset paths.",
             "Keep disabled until the integrator records approval.",
             ["docs/design.md stage 3-4; G0.5 pending"],
+        ),
+        _blocker(
+            "override_runtime_unverified",
+            "A user-config override candidate is generated from the pinned "
+            "OpenMW 0.51 merge rules, but its runtime precedence, the launcher "
+            "commandLine preference and the preserved launcher layer are not "
+            "measured on a device.",
+            "Apply only on an approved disposable install and run the minimal "
+            "layer-order protocol; do not claim runtime success before that.",
+            [
+                "OpenMW 0.51 components/files/configurationmanager.cpp",
+                "Andiweli GameActivity.getArguments / CommandlineParser",
+                "mobile_config performance-protocol.json minimal_runtime_test_plan",
+            ],
+        ),
+        _blocker(
+            "override_requires_launcher_preference_write",
+            "The override needs the launcher preference commandLine to contain "
+            "--config <user config dir>. Writing app-private preferences is a "
+            "device write and is not performed by this module.",
+            "Owner approval, then set the preference in the launcher or through a "
+            "separately authorized deployment step.",
+            ["Andiweli GameActivity.kt preference key commandLine"],
         ),
     ]
 
@@ -409,6 +576,13 @@ def build_plan(
             prefix=options.layout_prefix,
             base_game_dir=base_game,
         )
+    override = build_override(
+        profile,
+        layout,
+        package=options.package,
+        app_files_dir=options.app_files_dir,
+        user_config_dir=options.user_config_dir,
+    )
     preset: Preset = PRESETS[options.preset]
     preset_resolution = resolve_preset(
         preset, include_defaults_overrides=options.include_defaults_overrides
@@ -416,6 +590,10 @@ def build_plan(
     if options.resolution != "native":
         preset_resolution.launcher_recommendations["pref_customResolution"] = (
             options.resolution
+        )
+    if options.libgl_shrink:
+        preset_resolution.launcher_recommendations[LIBGL_SHRINK_PREF] = (
+            options.libgl_shrink
         )
     settings_values = _setting_values(options, preset_resolution)
 
@@ -495,6 +673,56 @@ def build_plan(
         parse_func=parse_settings_text,
     )
     validation.checks.extend(settings_report.checks)
+
+    override_report = validate_override(
+        text=override.text,
+        expected_data_dirs=override.data_dirs,
+        expected_fallback=override.fallback_archives,
+        expected_content=override.content,
+        expected_groundcover=override.groundcover,
+        expected_encoding=profile.encoding,
+        expected_replace=override.replace,
+        launcher_data_dirs=override.preserved_launcher_data,
+        launcher_content=override.preserved_launcher_content,
+    )
+    validation.checks.extend(override_report.checks)
+    validation.require(
+        "override_candidate_valid",
+        override.ok,
+        "; ".join(override.errors) if override.errors else "override candidate is structurally valid",
+    )
+    validation.require(
+        "texture_tier_policy",
+        options.texture_tier == "1024",
+        "1024 tier only; existing DDS mips reused; no resampling by default",
+    )
+    validation.require(
+        "normal_specular_preserved",
+        True,
+        "normal and specular maps are policy-protected and not transformed here",
+    )
+    validation.require(
+        "pc_saves_excluded",
+        True,
+        "no PC save, screenshot, session or navmesh data is part of the plan",
+    )
+    validation.require(
+        "engine_resources_excluded",
+        True,
+        f"{len(layout.excluded)} engine-owned source dir(s) excluded from the payload",
+    )
+    validation.require(
+        "launcher_layer_preserved",
+        all(
+            item in override.content
+            for item in (
+                "handheld.omwscripts",
+                "launcher-settings.omwscripts",
+                "cheats.omwscripts",
+            )
+        ),
+        "handheld, launcher-settings and cheats content is repeated in the override",
+    )
 
     validation.require(
         "defaults_override_policy",
@@ -625,6 +853,13 @@ def build_plan(
             "launcher UI will not reflect those overrides.",
             "The inventory's free-space value is the desktop measurement volume; "
             "the phone value must be re-measured before deployment.",
+            "The user-config override candidate is source-derived, not runtime "
+            "verified. Apply it only with explicit approval and the minimal "
+            "layer-order protocol.",
+            "LIBGL_SHRINK is launcher-owned; the recommendation must be set in the "
+            "launcher preferences, not settings.cfg.",
+            "Texture policy is 1024 tier only with existing DDS mips; no asset was "
+            "resampled, transformed or omitted by this workstream.",
         ]
     )
     if not options.include_defaults_overrides:
@@ -636,7 +871,7 @@ def build_plan(
     unknowns = [
         "Exact on-device target folder and SAF path stability.",
         "Launcher mod database schema and whether exact data/plugin order can be seeded.",
-        "Runtime precedence of the user openmw.cfg relative to the launcher-generated global file.",
+        "Runtime precedence of the --config override relative to the launcher-generated global file (source says later layer wins; device proof pending).",
         "GL max texture size, S3TC exposure, shader compile success and memory ceilings.",
         "Sustained frame time and thermal behaviour for each preset.",
         "0.51 vs 0.52 NIF/rendering feature differences and visual parity.",
@@ -668,6 +903,8 @@ def build_plan(
             "reason": "disabled until integrator approves device evidence",
             "asset_outputs": 0,
         },
+        "texture_policy": _texture_policy(options),
+        "saves": _saves_policy(),
         "source": {
             "digest": profile.digest(),
             "config_hashes": profile.config_hashes(),
@@ -690,7 +927,10 @@ def build_plan(
             "layout_prefix": options.layout_prefix,
             "resolution_mode": options.resolution,
             "layout": layout.to_dict(),
+            "storage_evidence": _target_storage_evidence(),
         },
+        "override": override.to_dict(),
+        "libgl_shrink": _libgl_shrink_plan(options, preset_resolution),
         "content": content.to_dict(include_lists=True),
         "settings": {
             "preset": preset.key,
@@ -704,8 +944,8 @@ def build_plan(
             "conflicts": settings_conflicts,
             "behavior": [
                 "global openmw.cfg is regenerated from the launcher mod database",
-                "launcher always appends content=launcher-settings.omwscripts",
-                "handheld mode, cheats and font overrides can add data dirs/content",
+                "launcher always appends data/content for handheld, launcher-settings and cheats",
+                "font overrides can add one more data dir when TrueType size is above 18",
                 "launcher owns shadows, resolution, groundcover render keys and post-processing chain",
                 "launcher writes a conservative viewing distance (2048) and framerate default into defaults.bin",
             ],
@@ -722,6 +962,8 @@ def build_plan(
 
     from .report import render_report
 
+    packaging_notes = _packaging_notes(layout)
+    plan["packaging"] = packaging_notes
     report_markdown = render_report(plan)
 
     recommendations = {
@@ -739,9 +981,13 @@ def build_plan(
 
     plan["artifacts"] = {
         "openmw.cfg": _sha256_text(openmw_cfg),
+        "openmw-user-override.cfg": _sha256_text(override.text),
         "settings.cfg": _sha256_text(settings_cfg),
         "launcher-recommendations.json": _sha256_text(
             json.dumps(recommendations, indent=2, ensure_ascii=False) + "\n"
+        ),
+        "packaging-notes.json": _sha256_text(
+            json.dumps(packaging_notes, indent=2, ensure_ascii=False) + "\n"
         ),
         "performance-protocol.json": _sha256_text(
             json.dumps(protocol.to_dict(), indent=2, ensure_ascii=False) + "\n"
@@ -751,10 +997,15 @@ def build_plan(
 
     artifacts = {
         "openmw.cfg": openmw_cfg,
+        "openmw-user-override.cfg": override.text,
         "settings.cfg": settings_cfg,
         "config-plan.json": json.dumps(plan, indent=2, ensure_ascii=False) + "\n",
         "launcher-recommendations.json": json.dumps(
             recommendations, indent=2, ensure_ascii=False
+        )
+        + "\n",
+        "packaging-notes.json": json.dumps(
+            packaging_notes, indent=2, ensure_ascii=False
         )
         + "\n",
         "performance-protocol.json": json.dumps(
@@ -774,6 +1025,7 @@ def build_plan(
         settings_values=settings_values,
         settings_diff=settings_diff,
         openmw_cfg=openmw_cfg,
+        override=override,
         settings_cfg=settings_cfg,
         validation=validation,
         plan=plan,

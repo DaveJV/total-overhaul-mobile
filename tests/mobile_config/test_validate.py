@@ -10,6 +10,7 @@ from mobile_config.validate import (
     parse_openmw_text,
     scan_manifest,
     validate_openmw,
+    validate_override,
     validate_settings,
 )
 
@@ -49,6 +50,20 @@ class OpenmwValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("content_order" in error for error in report.errors))
 
+    def test_replace_is_parsed_but_rejected_in_the_global_file(self) -> None:
+        text = "replace=data\n" + self._text()
+        parsed = parse_openmw_text(text)
+        self.assertEqual(parsed["replace"], ["data"])
+        report = validate_openmw(
+            text=text,
+            expected_data_dirs=["/t/data/0000"],
+            expected_fallback=["Morrowind.bsa"],
+            expected_content=["A.esm"],
+            expected_groundcover=["grass.esp"],
+            expected_encoding="win1252",
+        )
+        self.assertTrue(any("global_cfg_has_no_replace" in error for error in report.errors))
+
     def test_unexpected_key_fails(self) -> None:
         text = self._text() + "resources=/pc/resources\n"
         parsed = parse_openmw_text(text)
@@ -62,6 +77,92 @@ class OpenmwValidationTests(unittest.TestCase):
             expected_encoding="win1252",
         )
         self.assertTrue(report.errors)
+
+    def test_override_validation_requires_launcher_layer(self) -> None:
+        text = "\n".join(
+            [
+                "replace=data",
+                "replace=content",
+                "replace=groundcover",
+                "replace=fallback-archive",
+                "fallback-archive=Morrowind.bsa",
+                'data="/t/Data Files"',
+                "content=Morrowind.esm",
+                "content=launcher-settings.omwscripts",
+                "groundcover=grass.esp",
+                "encoding=win1252",
+                "",
+            ]
+        )
+        report = validate_override(
+            text=text,
+            expected_data_dirs=["/t/Data Files"],
+            expected_fallback=["Morrowind.bsa"],
+            expected_content=["Morrowind.esm", "launcher-settings.omwscripts"],
+            expected_groundcover=["grass.esp"],
+            expected_encoding="win1252",
+            expected_replace=[
+                "data",
+                "content",
+                "groundcover",
+                "fallback-archive",
+            ],
+            launcher_data_dirs=["/t/Data Files"],
+            launcher_content=["launcher-settings.omwscripts"],
+        )
+        self.assertEqual(report.errors, [])
+
+        missing = validate_override(
+            text=text.replace("content=launcher-settings.omwscripts\n", ""),
+            expected_data_dirs=["/t/Data Files"],
+            expected_fallback=["Morrowind.bsa"],
+            expected_content=["Morrowind.esm"],
+            expected_groundcover=["grass.esp"],
+            expected_encoding="win1252",
+            expected_replace=["data", "content", "groundcover", "fallback-archive"],
+            launcher_data_dirs=["/t/Data Files"],
+            launcher_content=["launcher-settings.omwscripts"],
+        )
+        self.assertTrue(
+            any("launcher_content_preserved" in error for error in missing.errors)
+        )
+
+    def test_override_validation_rejects_replace_config_and_saves(self) -> None:
+        text = "\n".join(
+            [
+                "replace=config",
+                "replace=data",
+                "replace=content",
+                "replace=groundcover",
+                "replace=fallback-archive",
+                "fallback-archive=Morrowind.bsa",
+                'data="/t/Data Files/saves"',
+                "content=Morrowind.esm",
+                "content=launcher-settings.omwscripts",
+                "groundcover=grass.esp",
+                "encoding=win1252",
+                "",
+            ]
+        )
+        report = validate_override(
+            text=text,
+            expected_data_dirs=["/t/Data Files/saves"],
+            expected_fallback=["Morrowind.bsa"],
+            expected_content=["Morrowind.esm", "launcher-settings.omwscripts"],
+            expected_groundcover=["grass.esp"],
+            expected_encoding="win1252",
+            expected_replace=[
+                "config",
+                "data",
+                "content",
+                "groundcover",
+                "fallback-archive",
+            ],
+            launcher_data_dirs=["/t/Data Files/saves"],
+            launcher_content=["launcher-settings.omwscripts"],
+        )
+        self.assertTrue(any("no_replace_config" in error for error in report.errors))
+        self.assertTrue(any("no_pc_saves" in error for error in report.errors))
 
 
 class SettingsValidationTests(unittest.TestCase):

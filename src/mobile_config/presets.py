@@ -30,6 +30,16 @@ from .settings import (
 
 GIB = 1024**3
 
+# The Android launcher maps ``pref_textureShrinking_v2`` to LIBGL_SHRINK in
+# GameActivity.kt.  "off" leaves the variable unset (GL4ES mode 0).
+LIBGL_SHRINK_ENV = {
+    "off": "0",
+    "low": "2",
+    "medium": "7",
+    "high": "6",
+}
+LIBGL_SHRINK_PREF = "pref_textureShrinking_v2"
+
 
 def _k(section: str, key: str) -> SettingKey:
     return (section, key)
@@ -129,7 +139,6 @@ _LAUNCHER_COMMON = {
     "pref_customResolution": "",
     "gs_distant_land": "false",
     "gs_active_grid_object_paging": "true",
-    "pref_textureShrinking_v2": "",
     "pref_shadersDir_v2": "none",
     "gs_soft_particles": "false",
     "gs_transparent_postpass": "false",
@@ -209,6 +218,7 @@ BATTERY = Preset(
         **_LAUNCHER_COMMON,
         "gs_framerate_limit": "30",
         "gs_object_paging_min_size": "0.05",
+        "pref_textureShrinking_v2": "high",
         "gs_enable_shadows": "false",
         "gs_shadow_quality": "low",
         "gs_shadow_distance": "low",
@@ -293,6 +303,7 @@ BALANCED = Preset(
         **_LAUNCHER_COMMON,
         "gs_framerate_limit": "45",
         "gs_object_paging_min_size": "0.03",
+        "pref_textureShrinking_v2": "medium",
         "gs_enable_shadows": "false",
         "gs_shadow_quality": "low",
         "gs_shadow_distance": "medium",
@@ -380,6 +391,7 @@ QUALITY = Preset(
         **_LAUNCHER_COMMON,
         "gs_framerate_limit": "60",
         "gs_object_paging_min_size": "0.02",
+        "pref_textureShrinking_v2": "low",
         "gs_enable_shadows": "false",
         "gs_shadow_quality": "medium",
         "gs_shadow_distance": "medium",
@@ -500,6 +512,13 @@ def validate_preset(preset: Preset) -> list[str]:
         errors.append(f"{preset.key}: presets must not select a post-processing chain")
     if preset.launcher_prefs.get("pref_shadersDir_v2") == "omwfx_plus":
         errors.append(f"{preset.key}: PC OMWFX chain selection is not allowed")
+
+    shrink = preset.launcher_prefs.get(LIBGL_SHRINK_PREF)
+    if shrink not in LIBGL_SHRINK_ENV:
+        errors.append(
+            f"{preset.key}: {LIBGL_SHRINK_PREF}={shrink!r} is not one of "
+            f"{sorted(LIBGL_SHRINK_ENV)}"
+        )
 
     return errors
 

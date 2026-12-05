@@ -1,12 +1,15 @@
-"""Build a dry-run staging plan from a manifest and explicit policy inputs.
+"""Build a dry-run staging plan from a manifest, layout and policy inputs.
 
 Planning reads source metadata and, optionally, hashes.  It never writes,
-copies or removes anything.  Every unresolved policy question becomes a
-blocker; a plan with blockers still renders for diagnosis but cannot be staged.
+copies or removes anything.  The ordered target layer directories come from
+the mobile-config ``config-plan.json``; packaging refuses to flatten them or to
+guess a mapping.  Every unresolved policy question becomes a blocker; a plan
+with blockers still renders for diagnosis but cannot be staged.
 """
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,11 +28,19 @@ from .gates import (
     target_filesystem_blockers,
 )
 from .hashing import HashCoverage, check_file, sha256_file
+from .layout import (
+    LayerMapping,
+    LayoutError,
+    TargetLayout,
+    is_engine_resource_source,
+    is_pc_builtin_script,
+)
 from .manifest import ManifestDataset, ManifestRecord, load_manifest
 from .model import PlanEntry, StagingPlan
 from .omissions import AuthorizationBook
 from .order import OrderSpec, resolve_order
 from .safepaths import UnsafePath, resolve_under, validate_target_path
+from .shadows import project_shadow_omissions
 
 HASH_MODES = ("none", "manifest", "all")
 
@@ -39,6 +50,7 @@ class PlanRequest:
     manifest_path: Path
     order_path: Path
     device_serial: str
+    layout_path: Path | None = None
     policy: BudgetPolicy = field(default_factory=BudgetPolicy)
     target_filesystem: TargetFilesystem = field(default_factory=TargetFilesystem.unknown)
     compatibility: CompatibilityClearance | None = None
@@ -97,10 +109,107 @@ def _check_source(
     return True
 
 
+def _is_engine_asset(record: ManifestRecord, layout: TargetLayout) -> bool:
+    return is_pc_builtin_script(record.relative_path) or is_engine_resource_source(
+        record.source_path, layout.engine_install_root
+    )
+
+
+def _exclude_engine_asset(
+    record: ManifestRecord,
+    layout: TargetLayout,
+    plan: StagingPlan,
+    required_asset_ids: set[str],
+) -> bool:
+    """Record an engine-owned row without staging it.
+
+    Returns ``True`` when the row was excluded.  A required content entry or a
+    builtin script is a blocker: it can neither be transferred nor dropped
+    silently.
+    """
+    if not _is_engine_asset(record, layout):
+        return False
+    builtin = is_pc_builtin_script(record.relative_path)
+    plan.excluded_engine_assets.append(
+        {
+            "asset_id": record.asset_id,
+            "relative_path": record.relative_path,
+            "source_path": record.source_path,
+            "kind": record.kind,
+            "bytes": record.bytes,
+            "reason": (
+                "PC engine builtin script must not replace the target build"
+                if builtin
+                else "desktop engine resources are provided by the target app"
+            ),
+        }
+    )
+    if builtin:
+        _add_blocker(
+            plan,
+            "builtin_script_transfer_forbidden",
+            (
+                f"PC engine builtin script {record.relative_path!r} must not be "
+                "transferred; the Android app provides its own"
+            ),
+            [record.relative_path],
+        )
+    elif record.asset_id in required_asset_ids or record.kind == "plugin":
+        _add_blocker(
+            plan,
+            "engine_required_asset_forbidden",
+            (
+                f"required asset {record.relative_path!r} comes from PC engine "
+                "resources and may not be transferred"
+            ),
+            [record.relative_path],
+        )
+    else:
+        plan.warnings.append(
+            f"excluded PC engine resource {record.relative_path!r} "
+            f"({record.bytes} bytes)"
+        )
+    return True
+
+
+def _place(
+    record: ManifestRecord,
+    layout: TargetLayout,
+    plan: StagingPlan,
+    *,
+    label: str,
+) -> tuple[LayerMapping, str] | None:
+    try:
+        mapping = layout.mapping_for_source(record.source_path)
+    except LayoutError as exc:
+        _add_blocker(
+            plan,
+            "layout_unmapped_asset",
+            f"{label} cannot be placed: {exc}",
+            [record.source_path],
+        )
+        return None
+    try:
+        target = validate_target_path(
+            f"{mapping.target_relative}/{record.relative_path}"
+        )
+    except UnsafePath as exc:
+        _add_blocker(
+            plan,
+            "unsafe_target_path",
+            f"{label} target path is unsafe: {exc}",
+            [record.relative_path],
+        )
+        return None
+    return mapping, target
+
+
 def _container_entries(
     dataset: ManifestDataset,
     plan: StagingPlan,
+    layout: TargetLayout,
     resolved_archive_order: list[dict[str, Any]],
+    required_asset_ids: set[str],
 ) -> list[PlanEntry]:
     ordered: list[ManifestRecord] = []
     seen: set[str] = set()
@@ -119,16 +228,6 @@ def _container_entries(
 
     entries: list[PlanEntry] = []
     for record in ordered:
-        try:
-            target = validate_target_path(record.relative_path)
-        except UnsafePath as exc:
-            _add_blocker(
-                plan,
-                "unsafe_target_path",
-                f"archive container path is unsafe: {exc}",
-                [record.relative_path],
-            )
-            continue
         if record.decision == "omit":
             _add_blocker(
                 plan,
@@ -136,6 +235,17 @@ def _container_entries(
                 f"whole archive {record.relative_path!r} may not be omitted in v1",
                 [record.relative_path],
             )
+        if _exclude_engine_asset(record, layout, plan, required_asset_ids):
+            continue
+        placed = _place(
+            record,
+            layout,
+            plan,
+            label=f"archive container {record.relative_path!r}",
+        )
+        if placed is None:
+            continue
+        mapping, target = placed
         _check_source(
             plan,
             path=record.source_path,
@@ -160,7 +270,11 @@ def _container_entries(
                 effective=None,
                 layer_index=record.layer_index,
                 copy_mode="container-copy",
-                note="whole BSA copied byte-for-byte; member bytes are logical only",
+                note=(
+                    "whole BSA copied byte-for-byte into its mapped layer "
+                    f"{mapping.target_relative!r}; member bytes are logical only"
+                ),
+                layer_dir=mapping.target_relative,
             )
         )
     return entries
@@ -220,6 +334,7 @@ def _loose_entries(
     dataset: ManifestDataset,
     request: PlanRequest,
     plan: StagingPlan,
+    layout: TargetLayout,
     required_asset_ids: set[str],
 ) -> list[PlanEntry]:
     entries: list[PlanEntry] = []
@@ -228,7 +343,6 @@ def _loose_entries(
         if record.effective is False:
             shadowed += 1
 
-        # Whole-archive members are never staged loose and never transformed.
         if record.decision == "unresolved":
             _add_blocker(
                 plan,
@@ -241,7 +355,30 @@ def _loose_entries(
             )
             continue
 
+        if record.decision == "transform" and record.kind == "plugin":
+            _add_blocker(
+                plan,
+                "plugin_transform_forbidden",
+                f"plugin row {record.relative_path!r} may not be transformed",
+                [record.relative_path],
+            )
+
         if record.decision == "omit":
+            authorization = request.authorizations.get(record.asset_id)
+            plan.omission_requests.append(
+                {
+                    "asset_id": record.asset_id,
+                    "relative_path": record.relative_path,
+                    "layer_index": record.layer_index,
+                    "bytes": record.bytes,
+                    "effective": record.effective,
+                    "authorization_present": authorization is not None,
+                    "authorization_complete": bool(
+                        authorization is not None and authorization.complete
+                    ),
+                    "applied": False,
+                }
+            )
             if record.effective is True:
                 _add_blocker(
                     plan,
@@ -252,7 +389,6 @@ def _loose_entries(
                     ),
                     [record.source_path],
                 )
-                # Retain the winner; a refused omission must not silently drop it.
             elif record.asset_id in required_asset_ids:
                 _add_blocker(
                     plan,
@@ -263,54 +399,16 @@ def _loose_entries(
                     ),
                     [record.relative_path],
                 )
-            else:
-                authorization = request.authorizations.get(record.asset_id)
-                if authorization is None:
-                    _add_blocker(
-                        plan,
-                        "omission_unauthorized",
-                        (
-                            f"row {record.relative_path!r} requests omission but has "
-                            "no authorization record"
-                        ),
-                        [record.asset_id],
-                    )
-                elif not authorization.complete:
-                    _add_blocker(
-                        plan,
-                        "omission_evidence_incomplete",
-                        (
-                            f"omission of {record.relative_path!r} is missing: "
-                            + ", ".join(authorization.missing())
-                        ),
-                        [record.asset_id],
-                    )
-                else:
-                    plan.omissions.append(
-                        {
-                            "asset_id": record.asset_id,
-                            "relative_path": record.relative_path,
-                            "layer_index": record.layer_index,
-                            "bytes": record.bytes,
-                            "reason": authorization.reason,
-                            "approved_by": authorization.approved_by,
-                            "evidence_source": authorization.evidence_source,
-                        }
-                    )
-                    continue
-            # A refused omission is retained below.
+            # Even a complete authorization does not omit a row yet: the
+            # conditional policy needs device proof.  Fall through and retain.
 
-        try:
-            target = validate_target_path(record.relative_path)
-            output_target = target
-        except UnsafePath as exc:
-            _add_blocker(
-                plan,
-                "unsafe_target_path",
-                f"row {record.relative_path!r} is unsafe: {exc}",
-                [record.relative_path],
-            )
+        if _exclude_engine_asset(record, layout, plan, required_asset_ids):
             continue
+
+        placed = _place(record, layout, plan, label=f"row {record.relative_path!r}")
+        if placed is None:
+            continue
+        mapping, target = placed
 
         if record.decision == "transform":
             source = _transform_source(record, request, plan)
@@ -339,8 +437,8 @@ def _loose_entries(
             entry = PlanEntry(
                 asset_ids=(record.asset_id,),
                 role="loose",
-                relative_path=target,
-                output_path=output_target,
+                relative_path=record.relative_path,
+                output_path=target,
                 source_path=str(source),
                 origin_source_path=record.source_path,
                 kind=record.kind,
@@ -351,6 +449,7 @@ def _loose_entries(
                 layer_index=record.layer_index,
                 copy_mode="transform-copy",
                 note="independent copy of the transformed output",
+                layer_dir=mapping.target_relative,
             )
         else:
             if not _check_source(
@@ -363,8 +462,8 @@ def _loose_entries(
             entry = PlanEntry(
                 asset_ids=(record.asset_id,),
                 role="loose",
-                relative_path=target,
-                output_path=output_target,
+                relative_path=record.relative_path,
+                output_path=target,
                 source_path=record.source_path,
                 origin_source_path=record.source_path,
                 kind=record.kind,
@@ -380,6 +479,7 @@ def _loose_entries(
                     if record.effective is False
                     else ""
                 ),
+                layer_dir=mapping.target_relative,
             )
         entries.append(entry)
 
@@ -433,6 +533,7 @@ def _deduplicate(entries: list[PlanEntry], plan: StagingPlan) -> list[PlanEntry]
                     layer_index=first.layer_index,
                     copy_mode=first.copy_mode,
                     note="identical physical source indexed more than once; copied once",
+                    layer_dir=first.layer_dir,
                 )
             )
             plan.warnings.append(
@@ -503,9 +604,7 @@ def _hash_entries(
     return coverage
 
 
-def _layer_order(
-    dataset: ManifestDataset, plan: StagingPlan
-) -> list[dict[str, Any]]:
+def _check_manifest_layers(dataset: ManifestDataset, plan: StagingPlan) -> None:
     archive_layers = sorted(
         {record.layer_index for record in dataset.canonical_containers()}
     )
@@ -518,10 +617,99 @@ def _layer_order(
             "layer_order_invalid",
             "archive layers must be registered before loose directory layers",
         )
-    return [
-        *({"layer_index": index, "kind": "archive"} for index in archive_layers),
-        *({"layer_index": index, "kind": "directory"} for index in directory_layers),
+
+
+def _norm(path: str) -> str:
+    return os.path.normcase(os.path.normpath(path))
+
+
+def _cross_check_layout(
+    layout: TargetLayout,
+    spec: OrderSpec,
+    dataset: ManifestDataset,
+    resolution: Any,
+    plan: StagingPlan,
+) -> None:
+    """Verify the order document and required assets against the layer layout."""
+    if not spec.data_dirs:
+        _add_blocker(
+            plan,
+            "order_data_dirs_missing",
+            "order document does not declare the source data-directory order",
+        )
+        return
+
+    declared_excluded = {_norm(item["source_path"]) for item in layout.excluded}
+    engine_dirs = [
+        item
+        for item in spec.data_dirs
+        if is_engine_resource_source(item, layout.engine_install_root)
     ]
+    included = [item for item in spec.data_dirs if item not in engine_dirs]
+    for item in engine_dirs:
+        if _norm(item) not in declared_excluded:
+            plan.warnings.append(
+                "engine resource directory is excluded by classification and has "
+                f"no target mapping: {item!r}"
+            )
+
+    mapped_sources = [mapping.source_path for mapping in layout.mappings]
+    if len(included) != len(mapped_sources) or any(
+        _norm(left) != _norm(right) for left, right in zip(included, mapped_sources)
+    ):
+        _add_blocker(
+            plan,
+            "layout_order_mismatch",
+            (
+                f"declared data-directory order ({len(included)} non-engine dirs) "
+                f"does not match the {len(mapped_sources)} ordered layout mappings"
+            ),
+            [
+                *[f"declared: {item}" for item in included[:5]],
+                *[f"mapped: {item}" for item in mapped_sources[:5]],
+            ],
+        )
+
+    # Every required content/groundcover file and archive container must have
+    # exactly one mapped source directory.
+    required_rows: list[tuple[str, str]] = []
+    for item in resolution.content_order:
+        required_rows.append(("content", item["asset_id"]))
+    for item in resolution.groundcover_order:
+        required_rows.append(("groundcover", item["asset_id"]))
+    for item in resolution.archive_order:
+        required_rows.append(("archive", item["asset_id"]))
+    for label, asset_id in required_rows:
+        record = dataset.by_asset_id.get(asset_id)
+        if record is None:
+            _add_blocker(
+                plan,
+                "required_asset_missing",
+                f"{label} asset {asset_id} is not in the manifest",
+            )
+            continue
+        if is_engine_resource_source(record.source_path, layout.engine_install_root):
+            _add_blocker(
+                plan,
+                "engine_required_asset_forbidden",
+                f"{label} asset {record.relative_path!r} comes from PC engine resources",
+                [record.relative_path],
+            )
+            continue
+        try:
+            layout.mapping_for_source(record.source_path)
+        except LayoutError as exc:
+            code = (
+                "archive_container_unmapped"
+                if label == "archive"
+                else "required_asset_unmapped"
+            )
+            _add_blocker(
+                plan,
+                code,
+                f"{label} asset {record.relative_path!r} cannot be placed: {exc}",
+                [record.relative_path],
+            )
 
 
 def build_plan(request: PlanRequest) -> StagingPlan:
@@ -539,12 +727,16 @@ def build_plan(request: PlanRequest) -> StagingPlan:
             "Actual deployment, APK install and phone writes are not implemented; "
             "device transfer is exercised against a mock transport only.",
             "Media optimization is deferred; plan sizes are manifest output sizes.",
+            "Target layer directories are taken verbatim from config-plan.json; "
+            "packaging refuses to flatten or re-sort them.",
+            "Desktop engine resources/vfs and resources/vfs-mw are excluded, and "
+            "PC engine builtin scripts are never transferred.",
             "Packaging does not scan plugin records. Any omission authorization must "
             "carry external plugin-reference and target-filesystem proof.",
             "Whole BSA files are copied byte-for-byte; member transforms and repacks "
             "are refused in v1.",
             "A transform output_path is a build-machine file; the staged target name "
-            "remains the unchanged relative_path.",
+            "remains the unchanged relative_path under its mapped layer.",
             "Only caller-supplied overhead_bytes are counted beyond manifest entries; "
             "generated configuration is mobile-config scope.",
             "Target collision counts cover the staged loose and container tree only. "
@@ -552,6 +744,8 @@ def build_plan(request: PlanRequest) -> StagingPlan:
             "inventory's flatten analysis by design.",
             "Free space must be refreshed immediately before any transfer; this plan "
             "uses the supplied measurement and timestamp.",
+            "Shadowed assets are retained. The conditional projection is diagnostic "
+            "only; no omission is applied until device proof exists.",
         ]
     )
 
@@ -572,6 +766,30 @@ def build_plan(request: PlanRequest) -> StagingPlan:
         plan.limitations.append("Manifest is invalid; no entries were planned.")
         return plan
 
+    if request.layout_path is None:
+        _add_blocker(
+            plan,
+            "layout_missing",
+            "no config-plan.json was supplied; the target layer layout is required",
+        )
+        plan.limitations.append("Layout is missing; no entries were planned.")
+        return plan
+    try:
+        layout = TargetLayout.load(request.layout_path)
+    except (OSError, ValueError) as exc:
+        _add_blocker(plan, "invalid_layout", f"cannot load config plan: {exc}")
+        plan.limitations.append("Layout is invalid; no entries were planned.")
+        return plan
+    plan.target_root = layout.root
+    plan.layout = layout.to_json()
+    for warning in layout.warnings:
+        plan.warnings.append(f"layout: {warning}")
+    if layout.errors:
+        for error in layout.errors:
+            _add_blocker(plan, "invalid_layout", error)
+        plan.limitations.append("Layout is invalid; no entries were planned.")
+        return plan
+
     try:
         spec = OrderSpec.load(request.order_path)
     except (OSError, ValueError) as exc:
@@ -584,6 +802,8 @@ def build_plan(request: PlanRequest) -> StagingPlan:
     resolution = resolve_order(dataset, spec)
     for error in resolution.errors:
         _add_blocker(plan, "order_invalid", error)
+
+    _cross_check_layout(layout, spec, dataset, resolution, plan)
 
     # Names declared as content/groundcover are required even when resolution
     # fails because the row is omitted or loses effectiveness.  This keeps a
@@ -614,10 +834,8 @@ def build_plan(request: PlanRequest) -> StagingPlan:
             )
 
     entries = _container_entries(
-        dataset, plan, resolution.archive_order
-    ) + _loose_entries(
-        dataset, request, plan, required_ids
-    )
+        dataset, plan, layout, resolution.archive_order, required_ids
+    ) + _loose_entries(dataset, request, plan, layout, required_ids)
     entries = _deduplicate(entries, plan)
     plan.entries = entries
 
@@ -646,15 +864,37 @@ def build_plan(request: PlanRequest) -> StagingPlan:
     plan.content_order = resolution.content_order
     plan.groundcover_order = resolution.groundcover_order
     plan.archive_order = resolution.archive_order
-    plan.layer_order = _layer_order(dataset, plan)
+    plan.layer_order = layout.as_layer_order()
+    _check_manifest_layers(dataset, plan)
 
-    if spec.data_dirs and resolution.directory_layers:
-        if len(spec.data_dirs) != len(resolution.directory_layers):
-            plan.warnings.append(
-                "declared data-directory count differs from manifest directory "
-                "layers (empty directories produce no rows); order is recorded, "
-                "not inferred"
-            )
+    if plan.omission_requests:
+        _add_blocker(
+            plan,
+            "omission_not_authorized_pending_device_proof",
+            (
+                f"{len(plan.omission_requests)} omission request(s) are deferred; "
+                "shadow omission is conditional until target and engine proof exists"
+            ),
+            [item["relative_path"] for item in plan.omission_requests[:10]],
+        )
+
+    projection = project_shadow_omissions(
+        dataset,
+        required_asset_ids=required_ids,
+        retained_asset_ids=staged_asset_ids,
+        target_filesystem_mode=request.target_filesystem.mode,
+    )
+    plan.shadow_projection = projection.to_json()
+    if projection.candidates:
+        _add_blocker(
+            plan,
+            "shadow_omission_conditional_only",
+            (
+                f"{len(projection.candidates)} shadowed asset(s) pass the structural "
+                "conditions; device proof is still required and no omission is applied"
+            ),
+            [item.relative_path for item in projection.candidates[:10]],
+        )
 
     plan.target_filesystem = request.target_filesystem.to_json()
     for payload in target_filesystem_blockers(
@@ -727,11 +967,6 @@ def build_plan(request: PlanRequest) -> StagingPlan:
         plan, entries, request.verify_hashes
     ).to_json()
 
-    if plan.omissions:
-        plan.warnings.append(
-            f"{len(plan.omissions)} omission(s) had complete external proof and "
-            "were honoured"
-        )
     plan.warnings.append(
         "planning is not deployment permission; integrator approval and device "
         "evidence are still required"

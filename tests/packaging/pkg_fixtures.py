@@ -227,3 +227,87 @@ def complete_authorization(asset_id: str) -> dict[str, Any]:
             "lookup_shadow_proven": True,
         },
     }
+
+
+TARGET_ROOT = "/storage/emulated/0/OpenMW"
+
+
+def layer_mapping(
+    source_path: Path | str,
+    target_relative: str,
+    *,
+    root: str = TARGET_ROOT,
+    kind: str | None = None,
+    label: str = "",
+    reason: str = "",
+) -> dict[str, str]:
+    if kind is None:
+        kind = "game" if target_relative == "Data Files" else "mod"
+    return {
+        "source_path": str(source_path),
+        "target_relative": target_relative,
+        "target_path": f"{root.rstrip('/')}/{target_relative}",
+        "kind": kind,
+        "label": label,
+        "reason": reason,
+    }
+
+
+def default_mappings(
+    data_dirs: list[Path | str], *, root: str = TARGET_ROOT, prefix: str = "mod-"
+) -> list[dict[str, str]]:
+    mappings: list[dict[str, str]] = []
+    for index, source in enumerate(data_dirs):
+        if index == 0:
+            relative, kind = "Data Files", "game"
+        else:
+            relative, kind = f"{prefix}{index - 1:04d}", "mod"
+        mappings.append(
+            layer_mapping(source, relative, root=root, kind=kind)
+        )
+    return mappings
+
+
+def write_config_plan(
+    path: Path,
+    *,
+    root: str = TARGET_ROOT,
+    mappings: list[dict[str, str]] | None = None,
+    excluded: list[dict[str, str]] | None = None,
+    engine_vfs_dir: str = "",
+    prefix: str = "mod-",
+    base_game_source: str | None = None,
+    base_game_target: str | None = None,
+) -> Path:
+    """Write a synthetic mobile-config ``config-plan.json`` for packaging tests."""
+    mappings = list(mappings or [])
+    excluded = list(excluded or [])
+    game = next((item for item in mappings if item.get("kind") == "game"), None)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "mobile-config-plan-v1",
+                "target": {
+                    "root": root,
+                    "layout_prefix": prefix,
+                    "layout": {
+                        "root": root,
+                        "prefix": prefix,
+                        "base_game_source": base_game_source
+                        or (game["source_path"] if game else None),
+                        "base_game_target": base_game_target
+                        or (game["target_path"] if game else None),
+                        "mappings": mappings,
+                        "excluded": excluded,
+                        "warnings": [],
+                        "errors": [],
+                    },
+                },
+                "source": {"engine_vfs_dir": engine_vfs_dir},
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return path

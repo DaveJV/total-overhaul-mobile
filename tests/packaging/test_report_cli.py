@@ -8,10 +8,12 @@ from packaging.cli import main
 from packaging.model import Blocker, StagingPlan
 from packaging.report import render_report, write_outputs
 
-from fixtures import (
+from pkg_fixtures import (
     container_row,
+    default_mappings,
     loose_row,
     write_compat,
+    write_config_plan,
     write_file,
     write_manifest,
     write_order,
@@ -43,6 +45,64 @@ class ReportTests(unittest.TestCase):
             self.assertTrue(Path(paths["plan"]).is_file())
             self.assertTrue(Path(paths["report"]).is_file())
 
+    def test_report_renders_layout_engine_exclusions_and_projection(self) -> None:
+        plan = StagingPlan(
+            generated_at="2026-12-05T00:00:00Z",
+            device_serial=SERIAL,
+            target_root="/storage/emulated/0/OpenMW",
+        )
+        plan.layer_order = [
+            {
+                "target_relative": "Data Files",
+                "kind": "game",
+            },
+            {
+                "target_relative": "mod-0000",
+                "kind": "mod",
+            },
+        ]
+        plan.excluded_engine_assets = [
+            {
+                "relative_path": "builtin.omwscripts",
+                "kind": "plugin",
+                "bytes": 4,
+                "reason": "PC engine builtin",
+            }
+        ]
+        plan.omission_requests = [
+            {
+                "relative_path": "Textures/old.dds",
+                "bytes": 10,
+                "authorization_present": True,
+                "applied": False,
+            }
+        ]
+        plan.shadow_projection = {
+            "target_filesystem_mode": "case_sensitive",
+            "conditional_count": 1,
+            "eligible_count": 0,
+            "candidates": [
+                {
+                    "relative_path": "Textures/old.dds",
+                    "winner_relative_path": "Textures/new.dds",
+                    "required_proofs": ["engine_lookup_equivalence_proven"],
+                }
+            ],
+            "withheld": [
+                {
+                    "relative_path": "Example.esp",
+                    "disqualifiers": ["plugin_asset"],
+                }
+            ],
+        }
+        text = render_report(plan)
+        self.assertIn("/storage/emulated/0/OpenMW", text)
+        self.assertIn("Ordered target layers", text)
+        self.assertIn("Excluded desktop engine assets", text)
+        self.assertIn("Deferred omission requests", text)
+        self.assertIn("Shadow omission projection", text)
+        self.assertIn("no omission applied: true", text)
+
 
 class CliTests(unittest.TestCase):
     def test_deploy_is_refused(self) -> None:
@@ -67,8 +127,13 @@ class CliTests(unittest.TestCase):
             manifest = write_manifest(tmp / "manifest.jsonl", rows)
             order = write_order(
                 tmp / "order.json",
+                data_dirs=[str(tmp / "src")],
                 fallback_archives=["Morrowind.bsa"],
                 content=["Morrowind.esm"],
+            )
+            layout = write_config_plan(
+                tmp / "config-plan.json",
+                mappings=default_mappings([tmp / "src"]),
             )
             out = tmp / "out"
             code = main(
@@ -78,6 +143,8 @@ class CliTests(unittest.TestCase):
                     str(manifest),
                     "--order",
                     str(order),
+                    "--layout",
+                    str(layout),
                     "--serial",
                     SERIAL,
                     "--free-bytes",
@@ -120,8 +187,13 @@ class CliTests(unittest.TestCase):
             manifest = write_manifest(tmp / "manifest.jsonl", rows)
             order = write_order(
                 tmp / "order.json",
+                data_dirs=[str(tmp / "src")],
                 fallback_archives=["Morrowind.bsa"],
                 content=["Morrowind.esm"],
+            )
+            layout = write_config_plan(
+                tmp / "config-plan.json",
+                mappings=default_mappings([tmp / "src"]),
             )
             target = write_target_fs(tmp / "target-fs.json", serial=SERIAL)
             compat = write_compat(tmp / "compat.json", names=["Morrowind.esm"])
@@ -133,6 +205,8 @@ class CliTests(unittest.TestCase):
                     str(manifest),
                     "--order",
                     str(order),
+                    "--layout",
+                    str(layout),
                     "--serial",
                     SERIAL,
                     "--free-bytes",

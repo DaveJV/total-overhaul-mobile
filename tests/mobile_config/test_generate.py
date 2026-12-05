@@ -15,7 +15,7 @@ from mobile_config.profile import GIB
 from mobile_config.settings import parse_settings_text
 from mobile_config.validate import parse_openmw_text
 
-from fixtures import TARGET_ROOT, make_profile
+from mc_fixtures import TARGET_ROOT, make_profile
 
 
 def options(**overrides) -> GenerateOptions:
@@ -89,6 +89,8 @@ class PlanBuildTests(unittest.TestCase):
         self.assertIn("transformation_disabled", codes)
         self.assertIn("target_filesystem_folding_unprobed", codes)
         self.assertIn("gl4es_runtime_unprobed", codes)
+        self.assertIn("override_runtime_unverified", codes)
+        self.assertIn("override_requires_launcher_preference_write", codes)
         self.assertNotIn("budget_exceeds_hard_cap", codes)
 
     def test_budget_blocker_when_payload_exceeds_hard_cap(self) -> None:
@@ -145,6 +147,10 @@ class PlanBuildTests(unittest.TestCase):
         self.assertIn("does not certify", bundle.report_markdown)
         self.assertIn("## Blockers", bundle.report_markdown)
         self.assertIn("launcher_rewrites_global_cfg", bundle.report_markdown)
+        self.assertIn("User-config override candidate", bundle.report_markdown)
+        self.assertIn("1024", bundle.report_markdown)
+        self.assertIn("LIBGL_SHRINK", bundle.report_markdown)
+        self.assertIn("Packaging notes", bundle.report_markdown)
 
     def test_windows_target_root_is_rejected(self) -> None:
         with self.assertRaises(PlanError):
@@ -170,6 +176,96 @@ class PlanBuildTests(unittest.TestCase):
         with self.assertRaises(PlanError):
             options(allow_transform=True).validate()
 
+    def test_only_the_1024_texture_tier_is_allowed(self) -> None:
+        options().validate()
+        with self.assertRaises(PlanError):
+            options(texture_tier="2048").validate()
+        with self.assertRaises(PlanError):
+            options(texture_tier="native").validate()
+
+    def test_texture_policy_and_saves_are_explicit(self) -> None:
+        bundle = build_plan(self.synthetic.profile, options())
+        policy = bundle.plan["texture_policy"]
+        self.assertEqual(policy["tier"], "1024")
+        self.assertEqual(policy["allowed_tiers"], ["1024"])
+        self.assertEqual(policy["mip_policy"], "reuse_existing_dds_mips")
+        self.assertEqual(policy["resampling"], "disabled_by_default")
+        self.assertEqual(policy["preserve_semantics"], ["normal", "specular"])
+        self.assertFalse(policy["runtime_verified"])
+        self.assertFalse(bundle.plan["saves"]["pc_saves_copied"])
+        self.assertFalse(bundle.plan["saves"]["saves_included"])
+
+    def test_target_storage_evidence_is_recorded(self) -> None:
+        bundle = build_plan(self.synthetic.profile, options())
+        storage = bundle.plan["target"]["storage_evidence"]
+        self.assertEqual(storage["phone_free_gib"], 77)
+        self.assertTrue(storage["case_probe"]["upper_resolves"])
+        self.assertTrue(storage["case_probe"]["lower_resolves"])
+        self.assertFalse(storage["app_data_dir_present"])
+        self.assertEqual(storage["device_proof"], "pending")
+
+    def test_override_candidate_is_part_of_the_plan(self) -> None:
+        bundle = build_plan(self.synthetic.profile, options())
+        override = bundle.plan["override"]
+        self.assertTrue(override["runtime_verified"] is False)
+        self.assertTrue(override["device_write_required"] is True)
+        self.assertEqual(override["replace"], [
+            "data",
+            "content",
+            "groundcover",
+            "fallback-archive",
+        ])
+        self.assertNotIn("config", override["replace"])
+        self.assertIn("launcher-settings.omwscripts", override["content"])
+        self.assertIn("openmw-user-override.cfg", bundle.artifacts)
+        self.assertIn("packaging-notes.json", bundle.artifacts)
+
+    def test_mappings_format_is_stable(self) -> None:
+        bundle = build_plan(self.synthetic.profile, options())
+        mapping = bundle.plan["target"]["layout"]["mappings"][0]
+        self.assertEqual(
+            set(mapping),
+            {
+                "source_path",
+                "target_relative",
+                "target_path",
+                "kind",
+                "label",
+                "reason",
+            },
+        )
+
+    def test_engine_owned_sources_are_classified_for_packaging(self) -> None:
+        bundle = build_plan(self.synthetic.profile, options())
+        packaging = bundle.plan["packaging"]
+        names = {
+            Path(item["source_path"]).name
+            for item in packaging["engine_owned_sources"]
+        }
+        self.assertIn("vfs", names)
+        self.assertIn("vfs-mw", names)
+        for item in packaging["engine_owned_sources"]:
+            self.assertEqual(item["classification"], "engine")
+            self.assertFalse(item["include_in_payload"])
+
+    def test_libgl_shrink_defaults_to_the_preset(self) -> None:
+        bundle = build_plan(self.synthetic.profile, options())
+        shrink = bundle.plan["libgl_shrink"]
+        self.assertEqual(shrink["preference"], "pref_textureShrinking_v2")
+        self.assertEqual(shrink["selected"], "medium")
+        self.assertEqual(shrink["env_value"], "7")
+        self.assertFalse(shrink["runtime_verified"])
+
+    def test_libgl_shrink_can_be_overridden(self) -> None:
+        bundle = build_plan(self.synthetic.profile, options(libgl_shrink="high"))
+        shrink = bundle.plan["libgl_shrink"]
+        self.assertEqual(shrink["selected"], "high")
+        self.assertEqual(shrink["env_value"], "6")
+        self.assertEqual(
+            bundle.plan["launcher"]["recommendations"]["pref_textureShrinking_v2"],
+            "high",
+        )
+
 
 class OutputTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -193,9 +289,11 @@ class OutputTests(unittest.TestCase):
         self.assertFalse(result["dry_run"])
         for name in (
             "openmw.cfg",
+            "openmw-user-override.cfg",
             "settings.cfg",
             "config-plan.json",
             "launcher-recommendations.json",
+            "packaging-notes.json",
             "performance-protocol.json",
             "performance-protocol.md",
             "report.md",

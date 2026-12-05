@@ -1,15 +1,14 @@
-"""Explicit omission authorization.
+"""Omission authorization records (evidence input, never permission to omit).
 
-A manifest row with ``effective=false`` is *not* an omission licence.  In v1
-nothing is omitted unless an external record for that exact ``asset_id`` proves
-all three of:
+A manifest row with ``effective=false`` is *not* an omission licence.  In the
+current conditional policy packaging never applies an omission.  An external
+record can document that a plugin-reference scan found no reference, that the
+engine lookup/shadowing result is proven and that the target filesystem
+behavior needed by that proof is proven, but the planner still retains the row
+and reports the request as deferred until device proof exists.
 
-* a plugin-reference scan found no reference;
-* the engine lookup/shadowing result is proven;
-* the target filesystem behavior needed by that proof is proven.
-
-An omission of an effective winner is refused outright, as is any omission of a
-content or groundcover plugin.
+An omission request for an effective winner is refused outright, as is any
+request for a content or groundcover plugin.
 """
 
 from __future__ import annotations

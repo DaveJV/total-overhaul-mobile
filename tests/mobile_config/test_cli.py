@@ -7,7 +7,7 @@ from pathlib import Path
 
 from mobile_config.cli import main
 
-from fixtures import TARGET_ROOT
+from mc_fixtures import TARGET_ROOT
 
 
 class CliTests(unittest.TestCase):
