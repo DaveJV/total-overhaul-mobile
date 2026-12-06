@@ -73,6 +73,8 @@ Measure the phone's free space immediately before deployment. The hard deploymen
 
 PC saves are 0.52 format and the pinned Android target is 0.51. Existing PC saves are not copied, and no save migration is provided. Deployment writes to a new scoped installation directory and never deletes saves or unrelated files. Replacing a recognized installation requires explicit confirmation.
 
+The static clearance does not read your saves. It reports the assumed 0.52/0.51 comparison as an informational, out-of-scope limitation (`save_format_assumed`), not as a compatibility failure, because the beta never transfers saves. A detected save-format downgrade would be a real finding, but this deployment path never detects one.
+
 ## Wizard steps
 
 The wizard is a linear sequence with Back and Next. Next is enabled only when the current step validates. Every step states what is read-only and what will be written.
@@ -196,7 +198,7 @@ For the manual workflow, this step opens the generated manual-transfer instructi
 
 ### Step 8. Device
 
-This step is reached only for USB or wireless, and only when the last build result has no deployment blockers, or has only the fixed set of static-audit limitations described below. In the latter case, the step shows every such limitation in full and requires an explicit, unchecked-by-default acknowledgment before Next is enabled, in addition to the device identity confirmation below. The acknowledgment is tied to this exact build and device; selecting a different device, or producing a new build, clears it.
+This step is reached only for USB or wireless, and only when the last build result has no deployment blockers, or has only the fixed set of static-audit limitations described below. In the latter case, the step shows every such limitation in full and requires an explicit, unchecked-by-default acknowledgment before Next is enabled, in addition to the device identity confirmation below. The acknowledgment is tied to this exact build and device; selecting a different device, or producing a new build, clears it. If any blocker is outside that fixed set, the step states that no acknowledgment can override it, shows the blockers, and keeps Next disabled even after you select and confirm a device.
 
 The wizard takes a user-supplied ADB path (platform-tools version 30.0.0 or newer), shows the parsed `adb version` result, and then shows transport instructions, the device list, and preflight.
 
@@ -333,11 +335,12 @@ If the build result contains any `deployment_blockers` entry, the bundle is not 
 Steps 8 to 10 stay unreachable for that result unless every entry is one of these fixed, typed static-audit limitations, which the static audit can never resolve on its own and which Total Overhaul's ordinary profiles routinely report:
 
 - `target_filesystem_unproven`: no device probe has run yet.
-- A capability reported `needs_device_test` (for example `device_runtime`, `textures`, `media`, `postprocessing`, `storage_launcher`, or `saves`): the static audit can only mark these as needing a runtime check, never prove them incompatible.
+- A capability reported `needs_device_test` (for example `device_runtime`, `textures`, `media`, `postprocessing`, or `storage_launcher`): the static audit can only mark these as needing a runtime check, never prove them incompatible.
 - `source_profile_assumed`: the audit always derives against a fixed PC profile rather than a detected one.
+- `save_format_assumed`: the static clearance assumes the PC source is 0.52 and the target is 0.51, but it never reads your saves and the beta never transfers them. The comparison is informational and out of scope for a mod-only deployment, not a detected incompatibility. Save support can be revisited when Android OpenMW updates.
 - `archive_members_not_scanned`: Total Overhaul's ordinary profiles use fallback archives, and their members are never scanned, so configuring one is not by itself proof of a broken profile. This only applies when no content or groundcover entry is also reported missing; a real missing-file finding stays a hard stop regardless of archives.
 
-A capability reported `blocked` (for example a save-format mismatch) is a different, stronger finding than `needs_device_test` and always stays a hard stop, as does any entry that does not match one of the shapes above. When only the fixed limitations above are present, step 8 requires an explicit acknowledgment of them, tied to the exact build and device, before continuing (see [Step 8. Device](#step-8-device)).
+A capability reported `blocked` (for example a detected save-format mismatch) is a different, stronger finding than `needs_device_test` and always stays a hard stop, as does any entry that does not match one of the shapes above. A real missing plugin, a blocked Lua or engine capability, or any other non-baseline entry keeps Next disabled on the Device step even after you check the acknowledgment box. When only the fixed limitations above are present, step 8 requires an explicit acknowledgment of them, tied to the exact build and device, before continuing (see [Step 8. Device](#step-8-device)).
 
 This is a display policy, not new enforcement. The alpha backend and the direct `tom deploy` path keep their existing behavior and operator responsibility. Build-only and manual transfer remain available.
 

@@ -384,16 +384,34 @@ class DeviceView(BaseStepView):
             self, text="", variable=self.baseline_ack_var,
             command=self._baseline_ack_changed,
         )
+        self.baseline_note = ttk.Label(
+            self, text="", style="Disabled.TLabel", wraplength=560, justify="left"
+        )
         self._rows: list = []
 
     def refresh(self) -> None:
         result = self.state.last_build_result or {}
         blockers = result.get("deployment_blockers") or []
         self.baseline_ack_check.pack_forget()
+        self.baseline_note.pack_forget()
         if not blockers:
             self.baseline_ack_var.set(False)
             return
         lines = [f"{item.get('code')}: {item.get('detail')}" for item in blockers]
+        if not model_mod.baseline_deployment_blockers(blockers):
+            # A real finding is not an acknowledgment item: show it, but do
+            # not offer the baseline checkbox that would imply it can be
+            # overridden.
+            self.baseline_ack_var.set(False)
+            self.baseline_note.configure(
+                text=(
+                    "This build has deployment blockers that no acknowledgment "
+                    "can override. Fix the profile and rebuild before selecting "
+                    "a device:\n" + "\n".join(lines)
+                )
+            )
+            self.baseline_note.pack(anchor="w", fill="x")
+            return
         self.baseline_ack_check.configure(
             text=(
                 "I acknowledge these static-audit limitations, which no "

@@ -290,7 +290,12 @@ def generate_clearance(
         missing = name.replace("\\", "/").lower() in missing_normalized
         items[name] = "blocked" if (missing or lua_blocked) else "verified"
 
-    result = assess(profile, lua_agg, dds_agg, media_agg, config_scan, source_profile=PC_052)
+    # The source engine is a fixed assumption, never a detection: this scan
+    # has no PC save-format probe. Derive without a detected source profile so
+    # ``assess`` never turns that assumption into a save_format blocker, and
+    # record the assumed comparison below as a typed, out-of-scope limitation.
+    # A real detected save format still goes through ``assess`` unchanged.
+    result = assess(profile, lua_agg, dds_agg, media_agg, config_scan, source_profile=None)
 
     unknowns: list[str] = []
     for capability in result.capabilities:
@@ -303,6 +308,18 @@ def generate_clearance(
             f"archive_members_not_scanned: {len(model.fallback_archives)} configured archive(s)"
         )
     unknowns.append("source_profile_assumed: openmw-0.52.0")
+    if PC_052.save_format > profile.save_format:
+        # Saves are never transferred by this beta (docs/release-beta.md
+        # section 12, D7), so the assumed PC source format cannot make this
+        # mod-only profile incompatible. State the comparison as an
+        # informational, out-of-scope limitation rather than a finding.
+        unknowns.append(
+            "save_format_assumed: source "
+            f"{PC_052.save_format} (fixed PC profile assumption, not detected); "
+            f"target {profile.save_format}; save transfer is out of scope for "
+            "this beta mod-only deployment, so this is not a detected "
+            "incompatibility"
+        )
 
     warnings: list[str] = []
     for root in missing_roots:

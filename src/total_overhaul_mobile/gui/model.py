@@ -70,6 +70,12 @@ _BASELINE_UNKNOWN_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Source engine assumed: the audit always derives against a fixed PC
     # profile, never a detected one.
     re.compile(r"^source_profile_assumed: .+$"),
+    # Assumed-source save format: the static clearance never detects a PC save
+    # format, so a 0.52 -> 0.51 comparison is an out-of-scope limitation for
+    # the mod-only beta, not a finding. A *detected* mismatch is still emitted
+    # by compatibility.audit as "<capability>: blocked - ..." and remains a
+    # hard stop under the patterns below (nothing here matches "blocked").
+    re.compile(r"^save_format_assumed: .+$"),
     # Unscanned fallback archives: presence alone is not a scan of their
     # members, so it is not proof of a broken profile (see
     # compatibility.audit.check_content_paths). Only informational when no
@@ -235,6 +241,12 @@ class WizardState:
                 return ["Confirm the device identity before preflight."]
             result = self.last_build_result or {}
             blockers = result.get("deployment_blockers") or []
+            if blockers and not baseline_deployment_blockers(blockers):
+                return [
+                    "This build reports deployment blockers that are not "
+                    "static-audit limitations; resolve them and rebuild before "
+                    "continuing (section 3.1)."
+                ]
             if blockers and not self.baseline_limitations_acknowledged():
                 return [
                     "Acknowledge the static-audit limitations listed for this "

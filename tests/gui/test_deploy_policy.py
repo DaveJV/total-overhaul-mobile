@@ -84,6 +84,21 @@ class BaselineClassificationTests(unittest.TestCase):
         ]
         self.assertFalse(model.baseline_deployment_blockers(blockers))
 
+    def test_assumed_save_format_is_baseline(self) -> None:
+        blockers = BASELINE_ONLY + [
+            {
+                "code": "compatibility_unresolved",
+                "detail": "x",
+                "samples": [
+                    "save_format_assumed: source 0.52 (fixed PC profile assumption, "
+                    "not detected); target 0.51; save transfer is out of scope for "
+                    "this beta mod-only deployment, so this is not a detected "
+                    "incompatibility"
+                ],
+            }
+        ]
+        self.assertTrue(model.baseline_deployment_blockers(blockers))
+
     def test_archive_entry_with_detected_content_failure_is_not_baseline(self) -> None:
         blockers = [
             {
@@ -149,6 +164,33 @@ class DeviceStepsReachableTests(unittest.TestCase):
         )
         state.set_baseline_limitations_acknowledged(True)
         self.assertEqual(state.validation_errors(model.STEP_DEVICE), [])
+
+    def test_result_step_is_valid_before_acknowledgment(self) -> None:
+        # The acknowledgment lives on step 8, so step 7 must remain passable
+        # for the user to enter device selection and see it. No circular gate.
+        state = _state(BASELINE_ONLY)
+        self.assertTrue(state.is_valid(model.STEP_RESULT))
+        self.assertFalse(state.is_valid(model.STEP_DEVICE))
+        state.set_baseline_limitations_acknowledged(True)
+        self.assertTrue(state.is_valid(model.STEP_DEVICE))
+
+    def test_device_step_refuses_non_baseline_even_after_acknowledgment(self) -> None:
+        state = _state(
+            [
+                {
+                    "code": "compatibility_not_verified",
+                    "detail": (
+                        "required plugin 'Missing.esp' has compatibility status "
+                        "'blocked', not 'verified'"
+                    ),
+                    "samples": ["Missing.esp"],
+                }
+            ]
+        )
+        state.set_baseline_limitations_acknowledged(True)
+        self.assertFalse(state.device_steps_reachable())
+        errors = state.validation_errors(model.STEP_DEVICE)
+        self.assertTrue(any("not static-audit limitations" in error for error in errors))
 
 
 if __name__ == "__main__":
