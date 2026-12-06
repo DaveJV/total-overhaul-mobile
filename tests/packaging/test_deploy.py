@@ -926,6 +926,127 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(context.exception.code, "recognized_installation")
         self.assertEqual(harness.device_files(), before)
 
+    def test_stale_replacement_claim_does_not_authorize_reverted_install(self) -> None:
+        """A->B replacement interrupted, reverted to A, then a plain B rerun.
+
+        The interrupted B journal still records a confirmed replacement of the
+        first A marker.  Reverting rewrites that installation and the game then
+        writes newer runtime settings.  The stale B claim must not authorize a
+        silent delete of the newer A installation, and the newer settings must
+        never be overwritten without a backup.
+        """
+
+        harness, configs = self.install_with_config()
+        original = dict(harness.files)
+        self.tamper_runtime(harness)
+        self.advance(
+            harness, "Data Files/new.bin", b"new", drop=("mod-0001/b.bin",)
+        )
+        interrupted = dict(harness.files)
+        harness.device.update(shell_fail_on="rm -rf ")
+        with self.assertRaises(TransportError):
+            harness.deploy(
+                config_files=configs,
+                config_root=CONFIG_ROOT,
+                replace_recognized=True,
+                confirm=lambda _: True,
+            )
+        harness.device.update(shell_fail_on=None)
+        self.assertEqual(harness.marker()["state"], "replacing")
+        self.assertEqual(harness.marker()["payload_digest"], harness.plan.payload_digest)
+
+        # The user explicitly reverts to A.
+        harness.files = dict(original)
+        write_payload(harness.payload, harness.files)
+        write_final_manifest(harness.manifest, harness.files)
+        harness.plan = load_transfer_plan(harness.manifest, harness.payload)
+        reverted = harness.deploy(
+            config_files=configs,
+            config_root=CONFIG_ROOT,
+            replace_recognized=True,
+            confirm=lambda _: True,
+        )
+        self.assertTrue(reverted.transfer_complete)
+        self.assertEqual(harness.marker()["payload_digest"], harness.plan.payload_digest)
+
+        # Game runtime writes newer settings after the revert.
+        settings = f"{CONFIG_ROOT}/settings.cfg"
+        newer = b"[Video]\nresolution x = 222\n"
+        harness.tamper(settings, newer)
+
+        # Later, a plain B run without --replace-recognized or confirmation.
+        harness.files = dict(interrupted)
+        write_payload(harness.payload, harness.files)
+        write_final_manifest(harness.manifest, harness.files)
+        harness.plan = load_transfer_plan(harness.manifest, harness.payload)
+        before = harness.device_files()
+        prompts: list[str] = []
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy(
+                config_files=configs,
+                config_root=CONFIG_ROOT,
+                confirm=lambda message: prompts.append(message) or True,
+            )
+        self.assertEqual(context.exception.code, "recognized_installation")
+        self.assertEqual(prompts, [])
+        self.assertEqual(harness.device_files(), before)
+        self.assertEqual(harness.device_files()[settings], newer)
+        self.assertFalse(
+            any(path.read_bytes() == newer for path in self.backups(harness, "settings.cfg"))
+        )
+
+    def test_foreign_replacing_marker_is_not_resumed(self) -> None:
+        harness, configs = self.install_with_config()
+        self.tamper_runtime(harness)
+        self.advance(harness, "Data Files/new.bin", b"new")
+        harness.device.update(shell_fail_on="rm -rf ")
+        with self.assertRaises(TransportError):
+            harness.deploy(
+                config_files=configs,
+                config_root=CONFIG_ROOT,
+                replace_recognized=True,
+                confirm=lambda _: True,
+            )
+        harness.device.update(shell_fail_on=None)
+        marker_path = f"{TARGET_ROOT}/{MARKER_NAME}"
+        foreign = harness.marker()
+        foreign["payload_digest"] = "f" * 64
+        harness.tamper(marker_path, json.dumps(foreign).encode("utf-8"))
+        before = harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy(config_files=configs, config_root=CONFIG_ROOT)
+        self.assertEqual(context.exception.code, "replacement_incomplete")
+        self.assertEqual(harness.device_files(), before)
+
+    def test_newer_runtime_settings_get_their_own_backup_on_resume(self) -> None:
+        harness, configs = self.install_with_config()
+        first = b"[Video]\nresolution x = 111\n"
+        harness.tamper(f"{CONFIG_ROOT}/settings.cfg", first)
+        self.advance(harness, "Data Files/new.bin", b"new")
+        harness.device.update(shell_fail_on="rm -rf ")
+        with self.assertRaises(TransportError):
+            harness.deploy(
+                config_files=configs,
+                config_root=CONFIG_ROOT,
+                replace_recognized=True,
+                confirm=lambda _: True,
+            )
+        harness.device.update(shell_fail_on=None)
+        second = b"[Video]\nresolution x = 222\n"
+        harness.tamper(f"{CONFIG_ROOT}/settings.cfg", second)
+        prompts: list[str] = []
+        report = harness.deploy(
+            config_files=configs,
+            config_root=CONFIG_ROOT,
+            confirm=lambda message: prompts.append(message) or False,
+        )
+        self.assertTrue(report.transfer_complete)
+        self.assertEqual(prompts, [])
+        backups = self.backups(harness, "settings.cfg")
+        self.assertTrue(any(path.read_bytes() == first for path in backups))
+        self.assertTrue(any(path.read_bytes() == second for path in backups))
+        self.assertEqual(harness.marker()["state"], "complete")
+
     def test_runtime_config_change_after_completion_requires_confirmation(self) -> None:
         harness, configs = self.install_with_config()
         self.tamper_runtime(harness)

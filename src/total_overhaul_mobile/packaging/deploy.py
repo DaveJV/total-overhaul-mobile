@@ -869,7 +869,16 @@ class Deployer:
         return claim
 
     def _replacement_resume_authorized(self, marker: InstallMarker) -> bool:
-        """True only for the same acknowledged replacement recorded locally."""
+        """True only for the same acknowledged replacement recorded locally.
+
+        The acknowledgement names one exact marker generation: its install id,
+        creation and update times, payload, identity and state.  A later run
+        that rewrites the same install id (for example after the user reverts
+        to an earlier payload) is a different generation and is not covered by
+        the old acknowledgement.  A ``replacing`` marker is likewise accepted
+        only when it still carries this run's payload and identity and the
+        exact rewrite the claim recorded.
+        """
 
         claim = self._replacement_claim()
         if claim is None or not isinstance(claim.get("confirmed_at"), str):
@@ -882,15 +891,25 @@ class Deployer:
         if not isinstance(previous, dict):
             return False
         if marker.state == "replacing":
-            # The marker now carries the new payload but the old install id.
+            # The marker carries the new payload and identity but keeps the
+            # previous install id and creation time.  Its rewrite time must be
+            # the one this claim persisted, so a stale claim cannot authorize
+            # a later, unrelated ``replacing`` marker.
             return (
                 previous.get("install_id") == marker.install_id
                 and previous.get("created_at") == marker.created_at
+                and marker.payload_digest == self.plan.payload_digest
+                and marker.identity_digest == self.identity.digest
+                and isinstance(claim.get("replacing_updated_at"), str)
+                and claim.get("replacing_updated_at") == marker.updated_at
             )
         return (
             previous.get("install_id") == marker.install_id
+            and previous.get("created_at") == marker.created_at
             and previous.get("payload_digest") == marker.payload_digest
             and previous.get("identity_digest") == marker.identity_digest
+            and previous.get("updated_at") == marker.updated_at
+            and previous.get("state") == marker.state
         )
 
     # -- config ownership -------------------------------------------------
@@ -1015,12 +1034,20 @@ class Deployer:
         return marker
 
     def _config_replacement_confirmed(self) -> bool:
-        """True only for a still-unfinished, already confirmed replacement."""
+        """True only for a still-unfinished, already confirmed replacement.
+
+        The confirmation is bound to one exact config marker generation.  A
+        confirmed record that was written before the marker was rewritten only
+        covers that recorded generation; once ``applying`` it covers only the
+        marker rewrite this run recorded.  A request that was superseded (for
+        example a revert to another payload) is not silently confirmed again.
+        """
 
         record = self.journal.get("config_replacement")
         if not isinstance(record, dict):
             return False
-        if record.get("state") not in {"confirmed", "applying"}:
+        state = record.get("state")
+        if state not in {"confirmed", "applying"}:
             return False
         expected = {
             "config_root": self.config_root,
@@ -1030,7 +1057,29 @@ class Deployer:
         }
         if any(record.get(key) != value for key, value in expected.items()):
             return False
-        return isinstance(record.get("confirmed_at"), str)
+        if not isinstance(record.get("confirmed_at"), str):
+            return False
+        marker = self.config_marker
+        if marker is None:
+            return False
+        if state == "confirmed":
+            previous = record.get("previous")
+            if not isinstance(previous, dict):
+                return False
+            return (
+                previous.get("payload_digest") == marker.payload_digest
+                and previous.get("identity_digest") == marker.identity_digest
+                and previous.get("created_at") == marker.created_at
+                and previous.get("updated_at") == marker.updated_at
+                and previous.get("state") == marker.state
+            )
+        applying_at = record.get("applying_at")
+        return (
+            isinstance(applying_at, str)
+            and marker.payload_digest == self.plan.payload_digest
+            and marker.identity_digest == self.identity.digest
+            and marker.updated_at == applying_at
+        )
 
     def _config_files_changed(self) -> bool:
         if not self.config_files:
@@ -1095,6 +1144,9 @@ class Deployer:
             "previous": {
                 "payload_digest": previous.payload_digest if previous else None,
                 "identity_digest": previous.identity_digest if previous else None,
+                "created_at": previous.created_at if previous else None,
+                "updated_at": previous.updated_at if previous else None,
+                "state": previous.state if previous else None,
             },
         }
         self._save_journal()
@@ -1122,13 +1174,27 @@ class Deployer:
         for item in self.config_files:
             if not self.transport.is_file(item.remote_path):
                 continue
+            try:
+                digest = self.transport.sha256_many([item.remote_path])[
+                    item.remote_path
+                ]
+            except (TransferRefused, TransportError) as exc:
+                raise TransferRefused(
+                    "config_hash_unreadable",
+                    f"cannot hash existing config file {item.remote_path}: {exc}",
+                ) from exc
             existing = recorded.get(item.remote_path)
             if (
                 isinstance(existing, dict)
                 and existing.get("event") == event
+                and existing.get("sha256") == digest
                 and isinstance(existing.get("path"), str)
                 and Path(existing["path"]).is_file()
+                and _sha256_file(existing["path"]) == digest
             ):
+                # Reuse a backup only when it still holds exactly the bytes
+                # that are on the device now.  Newer runtime writes always get
+                # their own directory so the earlier backup is preserved.
                 continue
             stamp = str(event or _backup_stamp(self.journal))
             stamp = "".join(char for char in stamp if char.isalnum())[:20] or "backup"
@@ -1151,6 +1217,7 @@ class Deployer:
             recorded[item.remote_path] = {
                 "event": event,
                 "path": str(destination),
+                "sha256": digest,
             }
             changed = True
         if changed:
@@ -1390,6 +1457,7 @@ class Deployer:
         temp_marker = f"{marker_path}{MARKER_TEMP_SUFFIX}"
         replacement_previous: dict[str, Any] | None = None
         confirmed_at: str | None = None
+        replacing_updated_at: str | None = None
         if self.target_decision == "replace":
             previous = self.marker
             if previous is None:
@@ -1407,6 +1475,7 @@ class Deployer:
                         "replacement of a recognized installation was not confirmed",
                     )
             timestamp = _now()
+            replacing_updated_at = timestamp
             existing = self._replacement_claim()
             if existing is not None and previous.state == "replacing":
                 recorded_previous = existing.get("previous")
@@ -1418,6 +1487,7 @@ class Deployer:
                         "created_at": previous.created_at,
                         "payload_digest": previous.payload_digest,
                         "identity_digest": previous.identity_digest,
+                        "updated_at": previous.updated_at,
                         "state": previous.state,
                     }
                 confirmed_at = existing.get("confirmed_at") or timestamp
@@ -1427,6 +1497,7 @@ class Deployer:
                     "created_at": previous.created_at,
                     "payload_digest": previous.payload_digest,
                     "identity_digest": previous.identity_digest,
+                    "updated_at": previous.updated_at,
                     "state": previous.state,
                 }
                 confirmed_at = timestamp
@@ -1445,19 +1516,24 @@ class Deployer:
                 "replacement": True,
                 "previous": replacement_previous,
                 "confirmed_at": confirmed_at,
+                "replacing_updated_at": timestamp,
             }
             self._save_journal()
             self._record_config_confirmation()
             # Re-read the marker immediately before the destructive step so a
             # changed device state cannot be claimed on the strength of an
-            # earlier inspection.
+            # earlier inspection.  The whole inspected generation must still
+            # match, not only its install id.
             current = InstallMarker.from_bytes(
                 self.transport.read_file(marker_path, max_bytes=64 * 1024)
             )
             if (
                 current.install_id != previous.install_id
                 or current.created_at != previous.created_at
+                or current.updated_at != previous.updated_at
                 or current.state != previous.state
+                or current.payload_digest != previous.payload_digest
+                or current.identity_digest != previous.identity_digest
             ):
                 raise TransferRefused(
                     "target_changed",
@@ -1477,8 +1553,26 @@ class Deployer:
                 created_at=previous.created_at,
                 updated_at=timestamp,
             )
-            self.transport.write_file_atomic(marker_path, replacing.to_bytes())
+            expected_marker = replacing.to_bytes()
+            self.transport.write_file_atomic(marker_path, expected_marker)
             self.marker = replacing
+            # Revalidate the exact bytes and destination listing that the
+            # deletion below acts on.  Nothing is removed unless the marker
+            # read-back is this run's intent for this payload and identity.
+            if (
+                self.transport.read_file(marker_path, max_bytes=64 * 1024)
+                != expected_marker
+            ):
+                raise TransferRefused(
+                    "target_changed",
+                    "the replacement marker read-back does not match; rerun",
+                )
+            names = self.transport.list_dir(self.target)
+            if any(name.lower() == "saves" for name in names):
+                raise TransferRefused(
+                    "saves_inside_target",
+                    "refusing to replace a target containing saves",
+                )
             for name in names:
                 if name == MARKER_NAME:
                     continue
@@ -1511,6 +1605,7 @@ class Deployer:
             "replacement": replacement_previous is not None,
             "previous": replacement_previous,
             "confirmed_at": confirmed_at,
+            "replacing_updated_at": replacing_updated_at,
         }
         self._save_journal()
         self.transport.write_file_atomic(marker_path, self.marker.to_bytes())
