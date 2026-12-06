@@ -193,9 +193,8 @@ class ScrollableContainer(ttk.Frame):
             self, highlightthickness=0, borderwidth=0, background=PALETTE["background"]
         )
         self.scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+        self.canvas.configure(yscrollcommand=self._set_scrollbar)
         self.canvas.pack(side="left", fill="both", expand=True)
-        self.scrollbar.pack(side="right", fill="y")
 
         self.body = ttk.Frame(self.canvas)
         self._window = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
@@ -205,11 +204,25 @@ class ScrollableContainer(ttk.Frame):
         self.canvas.bind("<Enter>", lambda _e: self.canvas.bind_all("<MouseWheel>", self._on_wheel))
         self.canvas.bind("<Leave>", lambda _e: self.canvas.unbind_all("<MouseWheel>"))
 
-    def _on_body_configure(self, _event: object) -> None:
+    def _set_scrollbar(self, first: str, last: str) -> None:
+        self.scrollbar.set(first, last)
+        if float(first) <= 0.0 and float(last) >= 1.0:
+            if self.scrollbar.winfo_manager():
+                self.scrollbar.pack_forget()
+        elif not self.scrollbar.winfo_manager():
+            self.scrollbar.pack(side="right", fill="y", before=self.canvas)
+
+    def _fit_content(self) -> None:
+        height = max(self.canvas.winfo_height(), self.body.winfo_reqheight())
+        self.canvas.itemconfigure(self._window, height=height)
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def _on_body_configure(self, _event: object) -> None:
+        self._fit_content()
 
     def _on_canvas_configure(self, event: tk.Event) -> None:
         self.canvas.itemconfigure(self._window, width=event.width)
+        self._fit_content()
 
     def _on_wheel(self, event: tk.Event) -> None:
         self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")

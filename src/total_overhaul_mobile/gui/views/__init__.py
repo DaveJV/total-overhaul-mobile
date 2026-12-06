@@ -657,75 +657,77 @@ class SetupPhaseView(PhaseView):
         self._micro = self._MICRO_LOCATE
         self._audit_started_for: tuple[object, object] | None = None
 
-        StepHeader(
-            self,
-            "Setup",
-            "Find your game and mods, choose what happens after the build.",
-            level="page",
-        ).pack(anchor="w", fill="x")
-
+        nav = ttk.Frame(self, padding=(0, 12))
+        nav.pack(side="bottom", fill="x")
+        self.micro_back = ttk.Button(nav, text="Back", command=self._micro_step_back)
+        self.micro_back.pack(side="left")
+        self.micro_next = ttk.Button(
+            nav, text="Continue", style="Primary.TButton", command=self._micro_step_next
+        )
+        self.micro_next.pack(side="right")
+        self.advanced = CollapsiblePane(self, "Advanced settings")
+        self.advanced.pack(side="bottom", fill="x", pady=(10, 4))
+        self._build_advanced(self.advanced.body)
         self.body = ttk.Frame(self)
         self.body.pack(fill="both", expand=True)
         self._build_locate(self.body)
         self._build_workflow(self.body)
         self._build_confirm(self.body)
 
-        nav = ttk.Frame(self)
-        nav.pack(fill="x", pady=(8, 0))
-        self.micro_back = ttk.Button(nav, text="< Back", command=self._micro_step_back)
-        self.micro_back.pack(side="left")
-        self.micro_next = ttk.Button(
-            nav, text="Next >", style="Primary.TButton", command=self._micro_step_next
-        )
-        self.micro_next.pack(side="right")
-
-        self.advanced = CollapsiblePane(self, "Advanced: raw paths, presets and the audit file")
-        self.advanced.pack(fill="both", expand=True, pady=(8, 0))
-        self._build_advanced(self.advanced.body)
-
         self._show_micro(self._MICRO_LOCATE)
 
     # -- locate ------------------------------------------------------------
     def _build_locate(self, parent: tk.Misc) -> None:
         self.locate_frame = ttk.Frame(parent)
-        ttk.Label(self.locate_frame, text="Step 1 of 3: Locate", style="StepLabel.TLabel").pack(anchor="w")
-        ttk.Label(
-            self.locate_frame,
-            text="We look in the usual places for Morrowind and your Total Overhaul mod. "
-            "Nothing is touched until you confirm a match.",
-            style="Subtitle.TLabel",
-            wraplength=560,
-            justify="left",
-        ).pack(anchor="w", pady=(0, 6))
+        StepHeader(self.locate_frame, "Find your installation",
+                   "Choose your files and where to save the mobile build.", level="page").pack(fill="x", pady=(0, 16))
 
-        self.workspace_label = ttk.Label(self.locate_frame, text="")
+        game = ttk.Frame(self.locate_frame, style="Card.TFrame", padding=16)
+        game.pack(fill="x", pady=(0, 12))
+        ttk.Label(game, text="Game and mods", style="CardHeading.TLabel").pack(anchor="w")
+        ttk.Label(game, text="Find the installed OpenMW profile and Total Overhaul.",
+                  style="CardHint.TLabel", wraplength=450, justify="left").pack(anchor="w", pady=(2, 8))
+        game_actions = ttk.Frame(game, style="Card.TFrame")
+        game_actions.pack(fill="x")
+        self.find_automatically_button = ttk.Button(
+            game_actions, text="Find automatically", command=self._find_automatically,
+        )
+        self.find_automatically_button.pack(side="left")
+        ttk.Button(game_actions, text="Browse...", command=self._browse_profile).pack(side="left", padx=(8, 0))
+        self.sources_label = ttk.Label(game, text="", style="CardText.TLabel", wraplength=450, justify="left")
+        self.sources_label.pack(anchor="w", pady=(8, 0))
+        self.candidates_frame = ttk.Frame(game)
+        self.candidates_frame.pack(fill="x", pady=(4, 0))
+
+        workspace = ttk.Frame(self.locate_frame, style="Card.TFrame", padding=16)
+        workspace.pack(fill="x")
+        ttk.Label(workspace, text="Save location", style="CardHeading.TLabel").pack(anchor="w")
+        ttk.Label(workspace, text="The finished files and temporary build files go here.",
+                  style="CardHint.TLabel", wraplength=450, justify="left").pack(anchor="w", pady=(2, 8))
+        self.workspace_label = ttk.Label(workspace, text="", style="CardText.TLabel", wraplength=450, justify="left")
         self.workspace_label.pack(anchor="w")
-        ws_row = ttk.Frame(self.locate_frame)
-        ws_row.pack(fill="x", pady=2)
+        ws_row = ttk.Frame(workspace, style="Card.TFrame")
+        ws_row.pack(fill="x", pady=(8, 0))
         self.use_suggested_workspace_button = ttk.Button(
-            ws_row, text="Use suggested folder", command=self._use_suggested_workspace
+            ws_row, text="Use recommended location", command=self._use_suggested_workspace
         )
         self.use_suggested_workspace_button.pack(side="left")
         self.browse_workspace_button = ttk.Button(
-            ws_row, text="Choose a different folder...", command=self._browse_workspace
+            ws_row, text="Browse...", command=self._browse_workspace
         )
-        self.browse_workspace_button.pack(side="left", padx=4)
+        self.browse_workspace_button.pack(side="left", padx=(8, 0))
+        self.locate_error = ttk.Label(self.locate_frame, text="", style="Hint.TLabel", wraplength=450, justify="left")
+        self.locate_error.pack(anchor="w", pady=(8, 0))
 
-        self.find_automatically_button = ttk.Button(
-            self.locate_frame,
-            text="Find Morrowind & Total Overhaul automatically",
-            command=self._find_automatically,
-        )
-        self.find_automatically_button.pack(anchor="w", pady=(10, 2))
-        self.candidates_frame = ttk.Frame(self.locate_frame)
-        self.candidates_frame.pack(fill="both", expand=True)
-
-        self.sources_label = ttk.Label(self.locate_frame, text="", wraplength=560, justify="left")
-        self.sources_label.pack(anchor="w", pady=(6, 0))
-        self.locate_error = ttk.Label(
-            self.locate_frame, text="", style="Hint.TLabel", wraplength=560, justify="left"
-        )
-        self.locate_error.pack(anchor="w")
+    def _browse_profile(self) -> None:
+        from tkinter import filedialog
+        value = filedialog.askopenfilename(title="Choose your OpenMW configuration",
+                                           filetypes=[("OpenMW configuration", "openmw.cfg"), ("All files", "*.*")])
+        if value:
+            self.state.sources_config = Path(value)
+            self._refresh_locate()
+            self._find_total_overhaul()
+            self.on_change()
 
     def _use_suggested_workspace(self) -> None:
         self.state.workspace = Path.home() / "Documents" / "TOM Workspace"
@@ -813,18 +815,18 @@ class SetupPhaseView(PhaseView):
         self.on_change()
 
     def _refresh_locate(self) -> None:
-        self.workspace_label.configure(text=f"Workspace: {self.state.workspace or '(not set)'}")
+        self.workspace_label.configure(text=str(self.state.workspace or "No location selected"))
         self.sources_label.configure(
             text=(
-                f"Game configuration: {self.state.sources_config or '(not found yet)'}\n"
-                f"Total Overhaul folder: {self.state.sources_mod_root or '(not set)'}"
+                f"OpenMW profile: {self.state.sources_config or 'Not selected'}\n"
+                f"Total Overhaul: {self.state.sources_mod_root or 'Not selected'}"
             )
         )
         errors: list[str] = []
         if self.state.workspace is not None:
             errors += validate.workspace_errors(self.state.workspace)
         else:
-            errors.append("A workspace folder is required.")
+            errors.append("Choose where to save the build.")
         if self.state.sources_config is not None:
             errors += validate.source_config_errors(
                 self.state.sources_config,
@@ -832,7 +834,7 @@ class SetupPhaseView(PhaseView):
                 settings=self.state.sources_settings,
             )
         else:
-            errors.append("Select an openmw.cfg file or its folder (above, or in Advanced).")
+            errors.append("Find or browse for your OpenMW profile.")
         self.locate_error.configure(text=_join_messages(errors))
 
     # -- workflow ------------------------------------------------------------
@@ -849,18 +851,8 @@ class SetupPhaseView(PhaseView):
 
     def _build_workflow(self, parent: tk.Misc) -> None:
         self.workflow_frame = ttk.Frame(parent)
-        ttk.Label(
-            self.workflow_frame,
-            text="Step 2 of 3: What happens after the build?",
-            style="StepLabel.TLabel",
-        ).pack(anchor="w")
-        ttk.Label(
-            self.workflow_frame,
-            text="Choose one. Nothing is chosen for you.",
-            style="Subtitle.TLabel",
-            wraplength=560,
-            justify="left",
-        ).pack(anchor="w", pady=(0, 8))
+        StepHeader(self.workflow_frame, "Choose a transfer method",
+                   "Decide how you want to use the finished files.", level="page").pack(fill="x", pady=(0, 12))
         self.workflow_var = tk.StringVar(self, value=self.state.workflow or "")
         for value, title, desc in self._WORKFLOW_CARDS:
             card = OptionCard(
@@ -887,9 +879,8 @@ class SetupPhaseView(PhaseView):
     # -- confirm / review ------------------------------------------------------------
     def _build_confirm(self, parent: tk.Misc) -> None:
         self.confirm_frame = ttk.Frame(parent)
-        ttk.Label(
-            self.confirm_frame, text="Step 3 of 3: Review & start", style="StepLabel.TLabel"
-        ).pack(anchor="w")
+        StepHeader(self.confirm_frame, "Review your setup",
+                   "Check compatibility and choose the texture options.", level="page").pack(fill="x", pady=(0, 12))
 
         self.audit_status = ttk.Label(self.confirm_frame, text="", wraplength=560, justify="left")
         self.audit_status.pack(anchor="w", pady=(2, 8))
@@ -947,7 +938,7 @@ class SetupPhaseView(PhaseView):
             style="Primary.TButton",
             command=self._continue,
         )
-        self.start_button.pack(anchor="e", pady=(8, 0))
+        # The persistent footer provides the one primary action.
 
     def _atlas_changed(self) -> None:
         self.state.atlas_policy = self.atlas_var.get() or None
@@ -970,6 +961,7 @@ class SetupPhaseView(PhaseView):
         errors += self.state.validation_errors(model_mod.STEP_OUTPUT)
         self.confirm_error.configure(text=_join_messages(errors))
         self.start_button.configure(state="normal" if self.is_complete() else "disabled")
+        self._refresh_navigation()
 
     def _maybe_run_audit(self) -> None:
         key = (self.state.sources_config, self.state.workspace)
@@ -1047,7 +1039,7 @@ class SetupPhaseView(PhaseView):
         frame = (self.locate_frame, self.workflow_frame, self.confirm_frame)[index]
         frame.pack(fill="both", expand=True)
         self.micro_back.configure(state="normal" if index > 0 else "disabled")
-        self.micro_next.configure(state="normal" if index < self._MICRO_CONFIRM else "disabled")
+        self._refresh_navigation()
         if index == self._MICRO_CONFIRM:
             if self.state.output_staging is None and self.state.workspace is not None:
                 self.state.output_staging = self.state.workspace / "build"
@@ -1058,8 +1050,24 @@ class SetupPhaseView(PhaseView):
             self._refresh_confirm_errors()
             self._maybe_run_audit()
 
+    def _refresh_navigation(self) -> None:
+        if self._micro == self._MICRO_LOCATE:
+            valid = self.state.is_valid(model_mod.STEP_WORKSPACE) and self.state.is_valid(model_mod.STEP_SOURCES)
+            label = "Continue"
+        elif self._micro == self._MICRO_WORKFLOW:
+            valid = self.state.is_valid(model_mod.STEP_WORKFLOW)
+            label = "Continue"
+        else:
+            valid = self.is_complete()
+            label = "Continue to build"
+        self.micro_next.configure(text=label, state="normal" if valid else "disabled")
+
     def _micro_step_next(self) -> None:
-        if self._micro < self._MICRO_CONFIRM:
+        if self.micro_next.instate(["disabled"]):
+            return
+        if self._micro == self._MICRO_CONFIRM:
+            self._continue()
+        else:
             self._show_micro(self._micro + 1)
 
     def _micro_step_back(self) -> None:
@@ -1071,6 +1079,7 @@ class SetupPhaseView(PhaseView):
         self._refresh_advanced()
         if self._micro == self._MICRO_CONFIRM:
             self._refresh_confirm_errors()
+        self._refresh_navigation()
 
 
 class BuildPhaseView(PhaseView):

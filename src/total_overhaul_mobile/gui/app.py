@@ -47,25 +47,32 @@ class App:
         self.root = root
         self.state = model_mod.WizardState()
         style.apply_theme(root)
-        self.root.minsize(640, 520)
-        self.root.geometry("900x640")
+        self.root.minsize(760, 560)
+        self.root.geometry("940x650")
         self.root.configure(background=style.PALETTE["background"])
 
-        self.phase_bar = ttk.Frame(root)
-        self.phase_bar.pack(fill="x", padx=12, pady=(10, 0))
+        shell = ttk.Frame(root)
+        shell.pack(fill="both", expand=True)
+        self.phase_bar = ttk.Frame(shell, style="Sidebar.TFrame", padding=(18, 22))
+        self.phase_bar.pack(side="left", fill="y")
+        ttk.Label(self.phase_bar, text="TOTAL OVERHAUL", style="Brand.TLabel").pack(anchor="w")
+        ttk.Label(self.phase_bar, text="Mobile", style="SidebarHint.TLabel").pack(anchor="w", pady=(0, 28))
         self.phase_buttons: dict[str, ttk.Button] = {}
-        for phase in model_mod.PHASES:
+        phase_names = ("Setup", "Build", "Transfer")
+        for phase, label in zip(model_mod.PHASES, phase_names):
             button = ttk.Button(
                 self.phase_bar,
-                text=model_mod.PHASE_LABELS[phase],
+                text=label,
                 style="Phase.TButton",
                 command=lambda p=phase: self.go_to_phase(p),
+                width=16,
             )
-            button.pack(side="left", padx=(0, 6))
+            button.pack(fill="x", pady=(0, 8))
             self.phase_buttons[phase] = button
+        ttk.Label(self.phase_bar, text="Windows  |  Beta", style="SidebarHint.TLabel").pack(side="bottom", anchor="w")
 
-        self.scroll = ScrollableContainer(root)
-        self.scroll.pack(fill="both", expand=True, padx=12, pady=6)
+        self.scroll = ScrollableContainer(shell)
+        self.scroll.pack(side="left", fill="both", expand=True, padx=26, pady=18)
         self.container = self.scroll.body
 
         self.phase_index = 0

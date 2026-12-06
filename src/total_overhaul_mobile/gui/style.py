@@ -1,8 +1,7 @@
 """ttk styling (docs/release-beta.md section 7.1).
 
-Base theme is ``clam`` with a custom palette; Windows high contrast switches
-to ``vista``. Fonts are the named Tk fonts in points, never pixel sizes;
-padding derives from font metrics. No third-party theme package.
+Sun Valley dark theme preview; preserve native high-contrast mode.
+Application-specific label and card styles remain layered over the theme.
 """
 
 from __future__ import annotations
@@ -104,41 +103,39 @@ def _named_font(root: tk.Misc, name: str, **kwargs: object) -> str:
     (so repeated ``configure_styles`` calls on the same interpreter, as in
     tests, never raise on a duplicate name)."""
 
-    if name in tkfont.names(root):
-        tkfont.Font(root, name=name, exists=True).configure(**kwargs)
+    fonts = getattr(root, "_tom_font_objects", None)
+    if fonts is None:
+        fonts = root._tom_font_objects = {}
+    if name in fonts:
+        fonts[name].configure(**kwargs)
     else:
-        tkfont.Font(root, name=name, **kwargs)
+        fonts[name] = tkfont.Font(root, name=name, exists=name in tkfont.names(root), **kwargs)
+        fonts[name].configure(**kwargs)
     return name
 
 
 def configure_styles(root: tk.Misc) -> None:
     style = ttk.Style(root)
-    try:
-        style.theme_use("clam")
-    except tk.TclError:
-        pass
+    import sv_ttk
+
+    sv_ttk.set_theme("dark", root=root)
 
     padding = font_based_padding(root)
     palette = PALETTE
 
     default_font = tkfont.nametofont("TkDefaultFont")
+    default_font.configure(family="Segoe UI", size=10)
     base_family = default_font.actual("family")
-    base_size = default_font.actual("size")
+    base_size = 10
     title_font = _named_font(
-        root, "TOMTitleFont", family=base_family, size=base_size + 6, weight="bold"
+        root, "TOMTitleFont", family=base_family, size=base_size + 12, weight="bold"
     )
     step_font = _named_font(
-        root, "TOMStepFont", family=base_family, size=base_size + 1, weight="bold"
+        root, "TOMStepFont", family=base_family, size=base_size + 4, weight="bold"
     )
     bold_font = _named_font(root, "TOMBoldFont", family=base_family, size=base_size, weight="bold")
     mono_font = "TkFixedFont"
 
-    style.configure(
-        ".",
-        background=palette["background"],
-        foreground=palette["text"],
-        font="TkDefaultFont",
-    )
     style.configure(
         "TLabel",
         background=palette["background"],
@@ -159,82 +156,27 @@ def configure_styles(root: tk.Misc) -> None:
         padding=padding["large"],
     )
 
-    style.configure("TButton", padding=padding["medium"])
-    style.map("TButton", focuscolor=[("focus", palette["accent"])])
-
-    style.configure(
-        "Primary.TButton",
-        padding=padding["medium"],
-        font=bold_font,
-        background=palette["accent"],
-        foreground=palette["background"],
-    )
-    style.map(
-        "Primary.TButton",
-        background=[
-            ("disabled", palette["surface"]),
-            ("pressed", palette["accent_pressed"]),
-            ("active", palette["accent_pressed"]),
-        ],
-        foreground=[("disabled", palette["text_disabled"])],
-        focuscolor=[("focus", palette["background"])],
-    )
-
-    style.configure(
-        "Disclosure.TButton",
-        padding=(padding["small"], padding["small"]),
-        background=palette["background"],
-        foreground=palette["accent"],
-        borderwidth=0,
-        relief="flat",
-    )
-    style.map(
-        "Disclosure.TButton",
-        background=[("active", palette["background"]), ("pressed", palette["background"])],
-        foreground=[("active", palette["text"])],
-    )
-
-    style.configure("Phase.TButton", padding=(padding["large"], padding["medium"]))
-    style.configure(
-        "PhaseCurrent.TButton",
-        padding=(padding["large"], padding["medium"]),
-        font=bold_font,
-        background=palette["accent"],
-        foreground=palette["background"],
-    )
-    style.map(
-        "PhaseCurrent.TButton",
-        background=[("disabled", palette["accent"])],
-        foreground=[("disabled", palette["background"])],
-    )
-
-    style.configure("TEntry", padding=padding["small"], bordercolor=palette["border"])
-    style.configure(
-        "TRadiobutton",
-        background=palette["background"],
-        foreground=palette["text"],
-        focuscolor=palette["accent"],
-        indicatorbackground=palette["surface"],
-        indicatorforeground=palette["accent"],
-    )
-    style.map(
-        "TRadiobutton",
-        indicatorbackground=[("selected", palette["accent"]), ("", palette["surface"])],
-        foreground=[("disabled", palette["text_disabled"])],
-    )
-    style.configure(
-        "TCheckbutton",
-        background=palette["background"],
-        foreground=palette["text"],
-        focuscolor=palette["accent"],
-        indicatorbackground=palette["surface"],
-        indicatorforeground=palette["accent"],
-    )
-    style.map(
-        "TCheckbutton",
-        indicatorbackground=[("selected", palette["accent"]), ("", palette["surface"])],
-        foreground=[("disabled", palette["text_disabled"])],
-    )
+    # Use the theme's actual image-backed buttons, not clam's custom colors.
+    style.layout("Primary.TButton", style.layout("Accent.TButton"))
+    style.configure("Primary.TButton", **style.configure("Accent.TButton"))
+    style.map("Primary.TButton", **style.map("Accent.TButton"))
+    style.configure("Primary.TButton", font=bold_font)
+    style.layout("PhaseCurrent.TButton", style.layout("Accent.TButton"))
+    style.configure("PhaseCurrent.TButton", **style.configure("Accent.TButton"))
+    style.map("PhaseCurrent.TButton", **style.map("Accent.TButton"))
+    style.configure("PhaseCurrent.TButton", font=bold_font)
+    style.configure("Phase.TButton", padding=(12, 8), anchor="w")
+    style.configure("PhaseCurrent.TButton", padding=(12, 8), anchor="w")
+    style.configure("Sidebar.TFrame", background="#252525")
+    style.configure("Brand.TLabel", background="#252525", foreground=palette["text"], font=bold_font)
+    style.configure("SidebarHint.TLabel", background="#252525", foreground=palette["text_disabled"])
+    style.configure("Section.TLabel", font=bold_font, foreground=palette["text"])
+    style.configure("Card.TFrame", background=palette["surface"])
+    style.configure("CardHeading.TLabel", background=palette["surface"], foreground=palette["text"], font=bold_font)
+    style.configure("CardText.TLabel", background=palette["surface"], foreground=palette["text"])
+    style.configure("CardHint.TLabel", background=palette["surface"], foreground=palette["text_disabled"])
+    style.configure("Disclosure.TButton", foreground=palette["accent"])
+    style.configure("TFrame", background=palette["background"])
 
     # Workflow/option cards (gui.widgets.OptionCard): a label pair per fill
     # color so the whole card -- indicator included -- repaints consistently
@@ -254,18 +196,7 @@ def configure_styles(root: tk.Misc) -> None:
             indicatorbackground=[("selected", palette["accent"]), ("", palette["surface"])],
         )
 
-    style.configure(
-        "Accent.Horizontal.TProgressbar",
-        troughcolor=palette["surface"],
-        background=palette["accent"],
-        bordercolor=palette["surface"],
-        lightcolor=palette["accent"],
-        darkcolor=palette["accent"],
-        thickness=12,
-    )
-
-    for widget_style in ("TButton", "TEntry", "TCheckbutton", "TRadiobutton"):
-        style.configure(widget_style, bordercolor=palette["border"])
+    style.layout("Accent.Horizontal.TProgressbar", style.layout("Horizontal.TProgressbar"))
 
     # Exposed for widgets.py (Text widgets aren't ttk-themed).
     root.tom_fonts = {"title": title_font, "step": step_font, "bold": bold_font, "mono": mono_font}
@@ -279,4 +210,4 @@ def apply_theme(root: tk.Misc) -> str:
         style.theme_use("vista")
         return "vista"
     configure_styles(root)
-    return "clam"
+    return style.theme_use()
