@@ -262,8 +262,13 @@ class Transport:
         self._ok(self.shell(_quote("mkdir", "-p", cleaned), timeout=60), "mkdir -p")
 
     def read_file(self, remote: str, *, max_bytes: int = 1024 * 1024) -> bytes:
-        completed = self.shell(
-            _quote("cat", remote), timeout=60, max_output_bytes=max_bytes
+        # exec-out keeps the device stdout raw.  A plain `adb shell cat` runs
+        # through a PTY on Windows and rewrites LF to CRLF, which breaks exact
+        # marker read-back comparisons.
+        completed = self.runner.run(
+            ["exec-out", _quote("cat", remote)],
+            timeout=60,
+            max_output_bytes=max_bytes,
         )
         if completed.returncode != 0:
             raise TransferRefused("remote_file_missing", f"cannot read {remote}")

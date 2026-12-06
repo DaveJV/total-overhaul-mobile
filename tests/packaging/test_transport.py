@@ -82,6 +82,25 @@ class TransportTests(unittest.TestCase):
         transport.pull(transport.remote_path("mod-0001/spaced name.bin"), pulled)
         self.assertEqual(pulled.read_bytes(), files["mod-0001/spaced name.bin"])
 
+    def test_read_file_uses_raw_exec_out(self) -> None:
+        data = b'{\n  "schema": "example"\n}\n'
+        temp, root, device, payload = build({"config dir/a b.json": data})
+        self.addCleanup(temp.cleanup)
+        transport = self._transport(device)
+        transport.ensure_dirs([transport.remote_path("config dir")])
+        transport.push(
+            [payload / "config dir/a b.json"], transport.remote_path("config dir")
+        )
+        device.reset_log()
+        remote = transport.remote_path("config dir/a b.json")
+        self.assertEqual(transport.read_file(remote), data)
+        self.assertTrue(
+            any(
+                call["argv"][:1] == ["-t"] and "exec-out" in call["argv"]
+                for call in device.calls()
+            )
+        )
+
     def test_outside_target_is_refused(self) -> None:
         temp, root, device, payload = build({"a.bin": b"a"})
         self.addCleanup(temp.cleanup)

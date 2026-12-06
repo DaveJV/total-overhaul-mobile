@@ -280,6 +280,18 @@ def run_script(state: dict, script: str, stdin: bytes) -> int:
     command = tokens[0]
     if command == "getprop":
         return do_getprop(state, tokens[1:])
+    if command == "uname":
+        if tokens[1:] == ["-r"]:
+            print(state.get("uname", "synthetic-kernel"))
+            return 0
+        print("fake adb: only uname -r is supported", file=sys.stderr)
+        return 2
+    if command == "settings":
+        if tokens[1:] == ["get", "secure", "android_id"]:
+            print(state.get("android_id", ""))
+            return 0
+        print("fake adb: only 'settings get secure android_id' is supported", file=sys.stderr)
+        return 2
     if command in {"test", "["}:
         values = tokens[1:]
         if values and values[-1] == "]":
@@ -512,7 +524,7 @@ def main(argv: list[str]) -> int:
     failed = False
     if command == "shell" and rest:
         entry["script"] = rest[0]
-    if command in {"getprop", "push", "pull", "shell"}:
+    if command in {"getprop", "push", "pull", "shell", "exec-out"}:
         row = find_row(state, transport_id=transport_id, serial=serial)
         if row is None:
             log(entry)
@@ -525,6 +537,17 @@ def main(argv: list[str]) -> int:
         if command == "getprop":
             log(entry)
             return do_getprop(state, rest)
+        if command == "exec-out":
+            log(entry)
+            tokens = shlex.split(rest[0]) if len(rest) == 1 else rest
+            if len(tokens) != 2 or tokens[0] != "cat":
+                print("fake adb: only exec-out cat is supported", file=sys.stderr)
+                return 2
+            if not is_file(state, tokens[1]):
+                print(f"cat: {tokens[1]}: No such file", file=sys.stderr)
+                return 1
+            sys.stdout.buffer.write(file_bytes(state, tokens[1]))
+            return 0
         if command == "push":
             log(entry)
             code = do_push(state, rest)

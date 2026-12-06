@@ -113,6 +113,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="re-verify an existing journal without pushing files",
     )
+    deploy.add_argument(
+        "--wsa-test-identity",
+        action="store_true",
+        help=(
+            "test-only: derive a scoped identity from a verified WSA guest at "
+            "127.0.0.1:58526 when ro.serialno is empty"
+        ),
+    )
     deploy.add_argument("--json", action="store_true")
 
     clean = sub.add_parser(
@@ -303,6 +311,7 @@ def _cmd_deploy(args: argparse.Namespace) -> int:
             game_root=args.game_root,
             confirm=_confirm if args.replace_recognized else None,
             progress=None if args.json else _deploy_progress,
+            wsa_test_identity=args.wsa_test_identity,
         )
     except (ConfigError, DeployError, OSError, ValueError) as exc:
         if args.json:

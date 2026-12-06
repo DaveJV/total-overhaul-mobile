@@ -51,7 +51,9 @@ from .adb import (
 from .devices import (
     DeviceError,
     DeviceIdentity,
+    DeviceRow,
     STATE_DEVICE,
+    WSA_TEST_ENDPOINT,
     device_identity,
     discover,
     identity_duplicates,
@@ -1553,6 +1555,7 @@ class DeploySettings:
     progress: Callable[[Progress], None] | None = None
     confirm: Callable[[str], bool] | None = None
     env: dict[str, str] | None = None
+    wsa_test_identity: bool = False
 
 
 def run_deploy(settings: DeploySettings) -> DeployReport:
@@ -1563,6 +1566,12 @@ def run_deploy(settings: DeploySettings) -> DeployReport:
     require_minimum_version(info)
     rows = discover(discovery)
     row = select(rows, serial=settings.serial)
+    if settings.wsa_test_identity and row.adb_serial != WSA_TEST_ENDPOINT:
+        raise TransferRefused(
+            "wsa_endpoint_required",
+            f"the WSA test identity is restricted to the explicitly selected "
+            f"loopback endpoint {WSA_TEST_ENDPOINT}",
+        )
     if settings.expected_transport is not None:
         if settings.expected_transport not in ("usb", "wireless"):
             raise TransferRefused(
@@ -1580,11 +1589,23 @@ def run_deploy(settings: DeploySettings) -> DeployReport:
     runner = discovery.rebind(
         transport_id=row.transport_id
     ) if row.transport_id else discovery.rebind(adb_serial=row.adb_serial)
-    identity = device_identity(runner)
+    identity = device_identity(
+        runner,
+        wsa_test=settings.wsa_test_identity,
+        adb_serial=row.adb_serial,
+    )
     identities: dict[str, DeviceIdentity] = {row.adb_serial: identity}
-    for other in rows:
-        if other.adb_serial == row.adb_serial or other.state != STATE_DEVICE:
-            continue
+    if settings.wsa_test_identity:
+        # The WSA opt-in is scoped to the one loopback endpoint.  Do not read
+        # identity properties from any other row, including a physical phone.
+        other_rows: list[DeviceRow] = []
+    else:
+        other_rows = [
+            other
+            for other in rows
+            if other.adb_serial != row.adb_serial and other.state == STATE_DEVICE
+        ]
+    for other in other_rows:
         other_runner = discovery.rebind(
             transport_id=other.transport_id
         ) if other.transport_id else discovery.rebind(adb_serial=other.adb_serial)
@@ -1668,6 +1689,14 @@ def deploy_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bytes-per-batch", type=int, default=BATCH_BYTES)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument(
+        "--wsa-test-identity",
+        action="store_true",
+        help=(
+            "test-only: derive identity from a verified WSA guest at "
+            "127.0.0.1:58526 when ro.serialno is empty"
+        ),
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
@@ -1716,6 +1745,7 @@ def deploy_main(argv: list[str] | None = None) -> int:
         bytes_per_batch=args.bytes_per_batch,
         progress=None if args.json else progress,
         confirm=_prompt if args.replace_recognized else None,
+        wsa_test_identity=args.wsa_test_identity,
     )
     try:
         report = run_deploy(settings)

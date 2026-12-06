@@ -14,7 +14,17 @@ PACKAGING_TESTS = Path(__file__).resolve().parents[1] / "packaging"
 sys.path.insert(0, str(PACKAGING_TESTS))
 
 from pipeline_fixtures import make_fixture, write_config
-from transfer_fixtures import FAKE_ADB, WIRELESS_ROW, USB_ROW, FakeDevice
+from transfer_fixtures import (
+    FAKE_ADB,
+    WIRELESS_ROW,
+    WSA_ANDROID_ID,
+    WSA_ENDPOINT,
+    WSA_KERNEL,
+    WSA_PROPS,
+    WSA_ROW,
+    FakeDevice,
+    USB_ROW,
+)
 
 from total_overhaul_mobile.cli import main
 from total_overhaul_mobile.packaging.deploy import DeployReport
@@ -46,6 +56,20 @@ class DeployInterfaceTests(unittest.TestCase):
             ),
             free_bytes=free_bytes,
             extra=extra,
+        )
+
+    def wsa_device(self, root: Path, *, free_bytes: int = 2 * 1024 * 1024 * 1024) -> FakeDevice:
+        return FakeDevice.create(
+            root,
+            rows=(WSA_ROW,),
+            dirs=(
+                self.plan.game_root,
+                self.plan.target_root,
+                self.plan.config_root or self.plan.game_root,
+            ),
+            props=dict(WSA_PROPS),
+            free_bytes=free_bytes,
+            extra={"android_id": WSA_ANDROID_ID, "uname": WSA_KERNEL},
         )
 
     def run_cli(
@@ -457,6 +481,78 @@ class DeployInterfaceTests(unittest.TestCase):
             )["payload_digest"],
             second_build.payload_digest,
         )
+
+    def test_wsa_flag_refuses_a_non_loopback_selection(self) -> None:
+        device = self.device(self.root / "device-wsa-endpoint")
+        for serial in (USB_ROW["serial"], WIRELESS_ROW["serial"]):
+            with self.subTest(serial=serial):
+                code, payload, _ = self.run_cli(
+                    device,
+                    "--serial",
+                    serial,
+                    "--wsa-test-identity",
+                    "--dry-run",
+                )
+                self.assertEqual(code, 2)
+                self.assertEqual(payload["code"], "wsa_endpoint_required")
+        self.assertEqual(device.files(), {})
+
+    def test_wsa_flag_applies_and_verifies_through_the_public_cli(self) -> None:
+        device = self.wsa_device(self.root / "device-wsa")
+        code, payload, _ = self.run_cli(
+            device, "--serial", WSA_ENDPOINT, "--dry-run"
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["code"], "identity_serialno_unreadable")
+
+        code, payload, errors = self.run_cli(
+            device,
+            "--serial",
+            WSA_ENDPOINT,
+            "--wsa-test-identity",
+            "--apply",
+        )
+        self.assertEqual(code, 0, errors)
+        self.assertTrue(payload["transfer_complete"])
+        self.assertTrue(payload["identity"]["serialno"].startswith("wsa-test:"))
+        self.assertNotIn(WSA_ANDROID_ID, json.dumps(payload))
+
+        code, payload, errors = self.run_cli(
+            device,
+            "--serial",
+            WSA_ENDPOINT,
+            "--wsa-test-identity",
+            "--verify-only",
+        )
+        self.assertEqual(code, 0, errors)
+        self.assertTrue(payload["transfer_complete"])
+        self.assertEqual(payload["files_pushed"], 0)
+
+        state = device.load()
+        state["rows"][0]["transport_id"] = "8"
+        device.save(state)
+        code, payload, errors = self.run_cli(
+            device,
+            "--serial",
+            WSA_ENDPOINT,
+            "--wsa-test-identity",
+            "--verify-only",
+        )
+        self.assertEqual(code, 0, errors)
+        self.assertTrue(payload["transfer_complete"])
+
+        device.update(android_id="0123456789abcdef")
+        before = dict(device.files())
+        code, payload, _ = self.run_cli(
+            device,
+            "--serial",
+            WSA_ENDPOINT,
+            "--wsa-test-identity",
+            "--verify-only",
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["code"], "identity_mismatch")
+        self.assertEqual(device.files(), before)
 
 
 if __name__ == "__main__":

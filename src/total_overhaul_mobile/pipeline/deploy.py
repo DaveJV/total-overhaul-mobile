@@ -227,6 +227,7 @@ def deploy_bundle(
     env: Mapping[str, str] | None = None,
     files_per_batch: int = 256,
     bytes_per_batch: int = 64 * 1024 * 1024,
+    wsa_test_identity: bool = False,
 ) -> DeployReport:
     """Run the real deploy backend with the bundle as the only file list."""
     plan = plan_deploy(bundle_dir)
@@ -266,6 +267,7 @@ def deploy_bundle(
         progress=progress,
         confirm=confirm,
         env=dict(env) if env is not None else None,
+        wsa_test_identity=wsa_test_identity,
     )
     try:
         return run_deploy(settings)

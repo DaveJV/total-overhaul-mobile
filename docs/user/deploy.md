@@ -49,6 +49,7 @@ The deploy options are:
 --apply                   transfer files
 --dry-run                 device preflight only; write nothing
 --verify-only             verify an existing journal; push nothing
+--wsa-test-identity       test-only: scoped identity for a verified WSA guest
 --json                    machine-readable output
 ```
 
@@ -124,6 +125,22 @@ The adb serial and `transport_id` are routing values. Within a session the tool 
 If the selected route drops, the tool stops. Resume needs an explicit re-selection. Any route to the same identity is acceptable, but the tool never switches routes silently.
 
 Device identity is read through the shell from `ro.serialno`, `ro.build.fingerprint`, and `ro.product.model`, then reduced to a digest. If `ro.serialno` is unreadable, the tool refuses rather than guessing. The exact fallback when a device cannot expose a stable identity is an owner decision recorded by the integrator.
+
+## WSA test identity (test-only, opt-in)
+
+A Windows Subsystem for Android image may report an empty `ro.serialno`, so the normal identity gate refuses it. The `--wsa-test-identity` flag exists only for local test deployments against the WSA emulator. It is not a general fallback and must not be used for a physical phone.
+
+When the flag is present, all of the following must hold, or deployment fails closed with a `wsa_` code and writes nothing:
+
+- The explicitly selected serial is exactly `127.0.0.1:58526`. `localhost`, another port, USB, a physical-device serial, or any other wireless endpoint is refused before identity properties are read.
+- The guest reports the verified WSA product `windows_x86_64`, brand `Windows`, and model `Subsystem for Android(TM)`.
+- `ro.build.fingerprint` matches the WSA `Windows/windows_x86_64/windows_x86_64:<release>/<build>/<incremental>:user/release-keys` form.
+- `uname -r` reports a `windows-subsystem-for-android` kernel.
+- `settings get secure android_id` returns a non-empty 16-hex-digit value that is not a known placeholder.
+
+The raw `android_id` is never written to a report, journal, marker, or error. It is hashed with a fixed tool domain and the local host name, then joined with the verified fingerprint and model into the identity digest. A different guest id, host, or build produces a different digest, so an earlier journal and install marker cannot be resumed or replaced silently. Reconnect the same guest at the same endpoint with the same id and the same journal resumes.
+
+This remains a test-only path. Do not use it to make an unknown device look supported, and do not relax the normal identity gate for physical devices.
 
 ## Preflight
 

@@ -47,6 +47,29 @@ PROPS = {
     "ro.product.model": "SM-S928B",
 }
 
+WSA_ENDPOINT = "127.0.0.1:58526"
+WSA_ANDROID_ID = "f9dd41f9e930992a"
+WSA_KERNEL = "5.15.104-windows-subsystem-for-android-20230927+"
+WSA_ROW = {
+    "serial": WSA_ENDPOINT,
+    "transport_id": "7",
+    "state": "device",
+    "usb": False,
+    "product": "windows_x86_64",
+    "model": "Subsystem_for_Android_TM_",
+    "device": "windows_x86_64",
+}
+WSA_PROPS = {
+    "ro.serialno": "",
+    "ro.build.fingerprint": (
+        "Windows/windows_x86_64/windows_x86_64:13/"
+        "TQ3A.230901.001/2407.40000.4.0:user/release-keys"
+    ),
+    "ro.product.brand": "Windows",
+    "ro.product.model": "Subsystem for Android(TM)",
+    "ro.product.name": "windows_x86_64",
+}
+
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()

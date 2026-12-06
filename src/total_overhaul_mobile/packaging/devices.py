@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import platform
 import re
 from dataclasses import dataclass
 from typing import Iterable
@@ -30,6 +31,22 @@ _MDNS_CONNECT = "._adb-tls-connect._tcp"
 _MAX_ROW_BYTES = 16 * 1024
 _MAX_ROWS = 4096
 _IDENTITY_VALUE_LIMIT = 1024
+
+# Opt-in Windows Subsystem for Android test identity.  This is deliberately a
+# single literal loopback endpoint: no hostname alias, no other port and no
+# fallback to a serial, fingerprint or IP that only looks like WSA.
+WSA_TEST_ENDPOINT = "127.0.0.1:58526"
+_WSA_ID_DOMAIN = "tom-wsa-test-identity-v1"
+_WSA_PRODUCT = "windows_x86_64"
+_WSA_BRAND = "Windows"
+_WSA_MODEL = "Subsystem for Android(TM)"
+_WSA_FINGERPRINT = re.compile(
+    r"^Windows/windows_x86_64/windows_x86_64:\d{2}/[^/\s]+/[^/\s]+:user/release-keys$"
+)
+_WSA_ANDROID_ID = re.compile(r"^[0-9a-fA-F]{16}$")
+_WSA_INVALID_IDS = frozenset(
+    {"", "null", "unknown", "0000000000000000", "9774d56d682e549c"}
+)
 
 
 class DeviceError(RuntimeError):
@@ -223,8 +240,95 @@ def _prop(runner: AdbRunner, name: str, *, timeout: float = 30.0) -> str:
     return value
 
 
-def device_identity(runner: AdbRunner) -> DeviceIdentity:
-    """Read the stable identity properties; refuse when serialno is unreadable."""
+def _shell_value(runner: AdbRunner, script: str, *, timeout: float = 30.0) -> str:
+    completed: Completed = runner.shell(
+        script,
+        timeout=timeout,
+        max_output_bytes=_IDENTITY_VALUE_LIMIT + 512,
+    )
+    if not completed.ok:
+        raise DeviceError(
+            "identity_unreadable",
+            f"shell command failed: {completed.error_text() or completed.returncode}",
+        )
+    value = completed.text().strip()
+    if len(value.encode("utf-8", "surrogatepass")) > _IDENTITY_VALUE_LIMIT:
+        raise DeviceError("identity_unreadable", f"{script!r} returned too much data")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise DeviceError(
+            "identity_unreadable", f"{script!r} returned a control character"
+        )
+    return value
+
+
+def _wsa_scoped_serialno(android_id: str) -> str:
+    """Hash the guest id with a local-scope domain separator.
+
+    The raw ``android_id`` never leaves this function: reports, journals and
+    markers only ever see the scoped digest, and a different host or a changed
+    guest id produces a different value.
+    """
+    host = platform.node() or "unknown-host"
+    material = f"{_WSA_ID_DOMAIN}|{host}|{android_id.lower()}"
+    return "wsa-test:" + hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def wsa_test_identity(runner: AdbRunner, *, adb_serial: str) -> DeviceIdentity:
+    """Derive a test identity for a verified local WSA guest.
+
+    Only the exact loopback endpoint is accepted, and every piece of evidence
+    must be present.  Any mismatch fails closed; there is no serial-only,
+    fingerprint-only or IP-only fallback, and no raw private identifier is put
+    into the returned identity.
+    """
+    if adb_serial != WSA_TEST_ENDPOINT:
+        raise DeviceError(
+            "wsa_endpoint_required",
+            f"the WSA test identity is restricted to {WSA_TEST_ENDPOINT}",
+        )
+    product = _prop(runner, "ro.product.name")
+    brand = _prop(runner, "ro.product.brand")
+    model = _prop(runner, "ro.product.model")
+    fingerprint = _prop(runner, "ro.build.fingerprint")
+    kernel = _shell_value(runner, "uname -r")
+    android_id = _shell_value(runner, "settings get secure android_id")
+
+    if product != _WSA_PRODUCT or brand != _WSA_BRAND or model != _WSA_MODEL:
+        raise DeviceError(
+            "wsa_identity_host_mismatch",
+            "the guest does not report the verified Windows Subsystem for Android product, brand and model",
+        )
+    if not _WSA_FINGERPRINT.match(fingerprint):
+        raise DeviceError(
+            "wsa_identity_fingerprint_mismatch",
+            "the guest build fingerprint is not a verified Windows Subsystem for Android fingerprint",
+        )
+    if "windows-subsystem-for-android" not in kernel:
+        raise DeviceError(
+            "wsa_identity_kernel_mismatch",
+            "the guest kernel is not a Windows Subsystem for Android kernel",
+        )
+    if not _WSA_ANDROID_ID.match(android_id) or android_id.lower() in _WSA_INVALID_IDS:
+        raise DeviceError(
+            "wsa_identity_id_unreadable",
+            "the guest android_id is empty or invalid; refusing to derive a test identity",
+        )
+    return DeviceIdentity.create(
+        _wsa_scoped_serialno(android_id), fingerprint, model
+    )
+
+
+def device_identity(
+    runner: AdbRunner, *, wsa_test: bool = False, adb_serial: str = ""
+) -> DeviceIdentity:
+    """Read the stable identity properties; refuse when serialno is unreadable.
+
+    ``wsa_test`` selects the narrow, opt-in Windows Subsystem for Android path,
+    which requires the exact loopback endpoint passed as ``adb_serial``.  The
+    default path is unchanged.
+    """
+    if wsa_test:
+        return wsa_test_identity(runner, adb_serial=adb_serial)
     serialno = _prop(runner, "ro.serialno")
     fingerprint = _prop(runner, "ro.build.fingerprint")
     model = _prop(runner, "ro.product.model")

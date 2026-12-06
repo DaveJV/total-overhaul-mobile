@@ -7,10 +7,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from transfer_fixtures import FakeDevice, identity_for, rows_from_device
+from transfer_fixtures import (
+    FakeDevice,
+    PROPS,
+    WSA_ANDROID_ID,
+    WSA_ENDPOINT,
+    WSA_KERNEL,
+    WSA_PROPS,
+    WSA_ROW,
+    identity_for,
+    rows_from_device,
+)
 
 from total_overhaul_mobile.packaging.devices import (
     DeviceError,
+    WSA_TEST_ENDPOINT,
     device_identity,
     discover,
     group_by_identity,
@@ -19,6 +30,7 @@ from total_overhaul_mobile.packaging.devices import (
     require_single_route,
     select,
     validate_route_serial,
+    wsa_test_identity,
 )
 
 
@@ -143,6 +155,92 @@ class IdentityTests(unittest.TestCase):
         runner = self.device.runner()
         rows = discover(runner)
         self.assertEqual({row.adb_serial for row in rows}, {"R5CT1234ABC", "192.0.2.10:5555"})
+
+
+class WsaIdentityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+        self.device = FakeDevice.create(
+            self.root / "wsa",
+            rows=(WSA_ROW,),
+            props=dict(WSA_PROPS),
+            extra={"android_id": WSA_ANDROID_ID, "uname": WSA_KERNEL},
+        )
+
+    def tearDown(self) -> None:
+        self._temp.cleanup()
+
+    def identity(self, *, transport_id: str = "7"):
+        self.assertEqual(WSA_ENDPOINT, WSA_TEST_ENDPOINT)
+        return wsa_test_identity(
+            self.device.runner(transport_id=transport_id), adb_serial=WSA_ENDPOINT
+        )
+
+    def test_verified_wsa_guest_derives_a_scoped_identity(self) -> None:
+        identity = self.identity()
+        self.assertTrue(identity.serialno.startswith("wsa-test:"))
+        self.assertEqual(
+            identity.fingerprint, WSA_PROPS["ro.build.fingerprint"]
+        )
+        self.assertNotIn(WSA_ANDROID_ID, identity.serialno)
+        self.assertNotIn(WSA_ANDROID_ID, str(identity.to_json()))
+        other = self.identity()
+        self.assertEqual(identity.digest, other.digest)
+
+    def test_non_loopback_endpoint_is_refused_before_any_read(self) -> None:
+        self.device.reset_log()
+        for serial in ("R5CT1234ABC", "192.0.2.10:5555", "localhost:58526"):
+            with self.subTest(serial=serial):
+                with self.assertRaises(DeviceError) as context:
+                    wsa_test_identity(
+                        self.device.runner(transport_id="7"), adb_serial=serial
+                    )
+                self.assertEqual(context.exception.code, "wsa_endpoint_required")
+        self.assertEqual(self.device.calls(), [])
+
+    def test_non_wsa_guest_is_refused(self) -> None:
+        self.device.update(props=dict(PROPS))
+        with self.assertRaises(DeviceError) as context:
+            self.identity()
+        self.assertEqual(context.exception.code, "wsa_identity_host_mismatch")
+
+    def test_unverified_fingerprint_is_refused(self) -> None:
+        props = dict(WSA_PROPS)
+        props["ro.build.fingerprint"] = "samsung/e3q/e3qx:14/UP1A/eng:user/release-keys"
+        self.device.update(props=props)
+        with self.assertRaises(DeviceError) as context:
+            self.identity()
+        self.assertEqual(context.exception.code, "wsa_identity_fingerprint_mismatch")
+
+    def test_non_wsa_kernel_is_refused(self) -> None:
+        self.device.update(uname="6.1.0-synthetic")
+        with self.assertRaises(DeviceError) as context:
+            self.identity()
+        self.assertEqual(context.exception.code, "wsa_identity_kernel_mismatch")
+
+    def test_blank_or_invalid_guest_id_is_refused(self) -> None:
+        for value in ("", "null", "unknown", "not-an-id", "0000000000000000"):
+            with self.subTest(value=value):
+                self.device.update(android_id=value)
+                with self.assertRaises(DeviceError) as context:
+                    self.identity()
+                self.assertEqual(context.exception.code, "wsa_identity_id_unreadable")
+
+    def test_changed_guest_id_changes_the_identity(self) -> None:
+        first = self.identity()
+        self.device.update(android_id="0123456789abcdef")
+        second = self.identity()
+        self.assertNotEqual(first.digest, second.digest)
+        self.assertNotEqual(first.serialno, second.serialno)
+
+    def test_reconnect_on_the_same_guest_keeps_the_identity(self) -> None:
+        first = self.identity()
+        state = self.device.load()
+        state["rows"][0]["transport_id"] = "8"
+        self.device.save(state)
+        second = self.identity(transport_id="8")
+        self.assertEqual(first.digest, second.digest)
 
 
 if __name__ == "__main__":
