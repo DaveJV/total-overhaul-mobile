@@ -37,3 +37,5 @@ Six parallel worktrees, separate modules and result files. Integrator foundation
 - Independent acceptance review required for config and packaging/deploy. Integrator owns root CLI, schema ratification and final tests. Workstream implementation must not self-certify release gates.
 ## Alpha release requirements
 [Release and installer specification](release-alpha.md) is normative for v0.1.0-alpha. USB and wireless ADB have equal feature support; build-only requires no ADB. User-supplied overhaul assets are never distributed. These requirements supersede earlier ambiguous transfer verification wording.
+## Beta release requirements
+[Beta release specification](release-beta.md) plans v0.2.0-beta: a portable Windows GUI wizard and frozen CLI over the unchanged alpha backend. It is a plan until its integration gate passes; alpha requirements remain normative.

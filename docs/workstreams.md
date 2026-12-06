@@ -23,3 +23,6 @@ Read [release-alpha.md](release-alpha.md). Integrator owns shared contracts and 
 ## Review handoff
 
 Follow the mandatory review and test budget in AGENTS.md. Pass the reviewed commit, worker evidence, and exact blocker or acceptance criteria at every handoff. Reuse evidence and stop at a reproduced blocker; only the integrator runs the final full regression.
+
+## Beta phase
+Read [release-beta.md](release-beta.md). Four workstreams (backend hooks, GUI, Windows packaging, docs) with the owned paths, lanes and dependencies listed there. Owner decisions D1 to D5 are recorded before implementation starts. One final integration gate; workers run focused tests only.
