@@ -3,14 +3,10 @@
 No tkinter import here (docs/release-beta.md section 7.1): the GUI views call
 these pure functions and render whatever they return.
 
-The real staleness recomputation for step 2 (section 3.1) needs
-``resolve_source_model`` from W1b's ``compatibility.clearance`` module, which
-has not merged yet.  ``clearance_errors`` below implements the documented
-derivation (sha256 over the ordered config chain, base config first, file
-digests only) directly against the files the user picked, which is correct
-for a single ``openmw.cfg`` + optional base config.  It does not yet expand
-an ``openmw.cfg`` that itself chains to further base configs the way the full
-profile resolver would; that wiring lands with W1b.
+The step 2 staleness recomputation delegates to
+``compatibility.clearance.source_config_sha256``, the one authoritative
+digest (section 7.5), so this check and ``tom audit`` can never silently
+diverge.
 """
 
 from __future__ import annotations
@@ -22,7 +18,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from total_overhaul_mobile.compatibility.clearance import (
+    source_config_sha256 as clearance_source_config_sha256,
+)
 from total_overhaul_mobile.packaging.gates import CompatibilityClearance
+from total_overhaul_mobile.pipeline.atlas import REFERENCE_ENCODER
 from total_overhaul_mobile.pipeline.util import find_git_root, is_within
 
 # Windows legacy MAX_PATH. The backend already supports long paths on NTFS
@@ -30,12 +30,9 @@ from total_overhaul_mobile.pipeline.util import find_git_root, is_within
 # per section 3's "Windows long-path status reported".
 WINDOWS_MAX_PATH = 260
 
-# Display-side pinned texconv hash. packaging/atlas.py (REFERENCE_ENCODER) is
-# the authoritative source once W1a/packaging expose it to the GUI; this
-# placeholder lets step 2 show the expected value and flag a mismatch today.
-PINNED_TEXCONV_SHA256 = (
-    "0000000000000000000000000000000000000000000000000000000000000000"[:64]
-)
+# The real pinned texconv hash from pipeline.atlas.REFERENCE_ENCODER, the
+# authoritative source this display-side check verifies against.
+PINNED_TEXCONV_SHA256 = REFERENCE_ENCODER.sha256
 
 
 def is_inside_git_repo(path: Path) -> bool:
@@ -158,23 +155,15 @@ def texconv_errors(path: Path) -> list[str]:
     return []
 
 
-def _file_digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def compute_source_config_sha256(
     config: Path, *, base_config: Path | None = None
 ) -> str:
-    """Section 7.5: sha256 over the ordered config chain, base config first."""
+    """Section 7.5 digest, delegated to ``compatibility.clearance``'s one
+    authoritative computation so this check and ``tom audit`` always agree."""
 
-    chain: list[Path] = []
-    if base_config is not None:
-        chain.append(Path(base_config))
-    chain.append(Path(config))
-    hasher = hashlib.sha256()
-    for item in chain:
-        hasher.update(_file_digest(item).encode("ascii"))
-    return hasher.hexdigest()
+    config = Path(config)
+    config_dir = config if config.is_dir() else config.parent
+    return clearance_source_config_sha256(config_dir, base_config)
 
 
 @dataclass

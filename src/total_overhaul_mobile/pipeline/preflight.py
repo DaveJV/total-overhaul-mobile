@@ -5,15 +5,14 @@ build.  It is additive: alpha commands never call it, it runs no stage and it
 writes nothing.  Every failing check uses an existing ``BuildError`` code
 string, so the beta error catalog needs no preflight-specific entries.
 
-The compatibility-staleness check is shared with W1b: when
-``compatibility.clearance`` publishes ``resolve_source_model`` or
-``source_config_sha256``, this module uses them; until that module lands it
-falls back to the same derivation ``pipeline.build._source_parameters`` uses.
+The compatibility-staleness check calls ``compatibility.clearance``'s
+``resolve_source_model`` and ``source_config_sha256`` directly (docs/
+release-beta.md section 7.5); there is no local fallback, so ``tom audit``
+and this check always compute the same digest.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -22,14 +21,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from total_overhaul_mobile.inventory.config import load_profile
+from total_overhaul_mobile.compatibility.clearance import (
+    resolve_source_model,
+    source_config_sha256 as clearance_source_config_sha256,
+)
 from total_overhaul_mobile.packaging.budget import GIB
 from total_overhaul_mobile.packaging.gates import CompatibilityClearance
 
 from .atlas import AtlasDependencyError, verify_encoder
 from .build import BuildError
 from .config import ResolvedConfig
-from .util import find_git_root, sha256_file
+from .util import find_git_root
 
 Progress = Callable[[dict[str, Any]], None]
 
@@ -55,16 +57,6 @@ class _CheckFailed(RuntimeError):
         self.check = check
         self.code = code
         self.detail = detail
-
-
-def _clearance_module() -> Any:
-    """Return W1b's clearance module when it exists; never import it eagerly."""
-
-    try:
-        from total_overhaul_mobile.compatibility import clearance
-    except ImportError:
-        return None
-    return clearance
 
 
 def _existing_ancestor(path: Path) -> Path:
@@ -139,11 +131,9 @@ def _source_paths(
 def _load_source_model(
     config: ResolvedConfig, config_dir: Path, base_config: Path | None
 ) -> Any:
-    module = _clearance_module()
-    resolver = getattr(module, "resolve_source_model", None) if module else None
-    if resolver is not None:
-        return resolver(config)
-    return load_profile(config_dir, base_config=base_config)
+    # clearance.resolve_source_model is the one authoritative derivation
+    # (docs/release-beta.md section 7.5); no local fallback.
+    return resolve_source_model(config)
 
 
 def _source_config_sha256(
@@ -151,35 +141,14 @@ def _source_config_sha256(
     config_dir: Path,
     base_config: Path | None,
 ) -> str | None:
-    """Digest the ordered config chain from file content only.
+    """Digest the ordered config chain, delegated to the one authoritative
+    computation in ``compatibility.clearance`` so ``tom audit`` and this
+    staleness check can never silently diverge."""
 
-    The fallback encoding is ``sha256`` over one line per file digest, base
-    config first.  W1b's published helper wins when it exists so the GUI's
-    staleness test and ``tom audit`` share one computation.
-    """
-
-    module = _clearance_module()
-    helper = getattr(module, "source_config_sha256", None) if module else None
-    if helper is not None:
-        try:
-            return str(helper(config))
-        except Exception:
-            return None
-    chain: list[Path] = []
-    if base_config is not None:
-        chain.append(base_config)
-    chain.append(config_dir / "openmw.cfg")
-    effective_settings = config_dir / "settings.cfg"
-    if effective_settings.is_file():
-        chain.append(effective_settings)
-    configured = config.path("source.settings")
-    if configured is not None and configured != effective_settings:
-        chain.append(configured.expanduser())
     try:
-        digests = [sha256_file(path) for path in chain]
+        return clearance_source_config_sha256(config_dir, base_config)
     except OSError:
         return None
-    return hashlib.sha256("\n".join(digests).encode("ascii")).hexdigest()
 
 
 def _inside_source_trees(

@@ -4,14 +4,18 @@ No tkinter import here. The caller (``app.py``) drains ``Job.events`` through
 ``after()``; this module only needs a plain queue so it is testable without a
 display.
 
-Section 5.1's ``progress``/``cancel`` keyword arguments, and section 7.5's
-``generate_clearance`` signature, do not exist on today's backend callables
-(W1a/W1b have not merged). ``Job`` calls whatever target it is given through
-``_supported_kwargs``, which inspects the target's signature and only passes
-the keyword arguments it actually accepts. This lets the GUI run today
-against the real, not-yet-extended ``run_build``/``devices.discover`` without
-crashing, and pick up ``progress``/``cancel`` automatically the moment W1a
-adds them with no change to this module.
+``Job`` is one generic wrapper used for several backend callables
+(``run_build``, ``deploy_bundle``, ``generate_clearance``, ``devices.discover``,
+``devices.connect``) whose real signatures legitimately differ: ``confirm`` is
+accepted only by the deploy functions, ``progress``/``cancel`` by
+``run_build``/``generate_clearance``, and none of the three by
+``devices.discover``/``devices.connect``. ``_run`` calls
+``inspect.signature(target)`` on the real target it was given (W1a's
+``run_build``/``devices.connect`` and ``pipeline.preflight.preflight``, W1b's
+``generate_clearance``, both merged) and passes only the keyword arguments
+that exact signature accepts, so a contract mismatch raises ``TypeError`` from
+the real call rather than being silently absorbed. ``tests/gui/test_live_wiring.py``
+exercises this against the real, merged backend callables, not fakes.
 """
 
 from __future__ import annotations

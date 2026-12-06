@@ -118,11 +118,15 @@ def resolve_source_model(config: ResolvedConfig) -> ConfigModel:
         raise ClearanceError("audit_source_invalid", str(exc)) from exc
 
 
-def _source_config_sha256(config_dir: Path, base_config: Path | None) -> str:
+def source_config_sha256(config_dir: Path, base_config: Path | None) -> str:
     """Hash the ordered config chain, base first, by file digest only.
 
     Computed from the file digests alone so moving the profile to a different
-    path does not invalidate it.
+    path does not invalidate it. This is the one authoritative computation:
+    ``pipeline.preflight`` and the GUI's staleness check both call it
+    directly instead of recomputing the chain themselves, so a clearance's
+    recorded digest and the current config digest can never silently
+    diverge.
     """
     digest = hashlib.sha256()
     if base_config is not None:
@@ -205,7 +209,7 @@ def generate_clearance(
     source = Path(str(config.require("source.config"))).expanduser()
     config_dir = source if source.is_dir() else source.parent
     base_config = config.path("source.base_config")
-    source_hash = _source_config_sha256(config_dir, base_config)
+    source_hash = source_config_sha256(config_dir, base_config)
 
     data_roots = list(model.data_dirs)
     if model.data_local:
