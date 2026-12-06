@@ -48,17 +48,20 @@ class App:
         self.state = model_mod.WizardState()
         style.apply_theme(root)
         self.root.minsize(640, 520)
+        self.root.geometry("900x640")
+        self.root.configure(background=style.PALETTE["background"])
 
         self.phase_bar = ttk.Frame(root)
-        self.phase_bar.pack(fill="x")
+        self.phase_bar.pack(fill="x", padx=12, pady=(10, 0))
         self.phase_buttons: dict[str, ttk.Button] = {}
         for phase in model_mod.PHASES:
             button = ttk.Button(
                 self.phase_bar,
                 text=model_mod.PHASE_LABELS[phase],
+                style="Phase.TButton",
                 command=lambda p=phase: self.go_to_phase(p),
             )
-            button.pack(side="left", padx=6, pady=6)
+            button.pack(side="left", padx=(0, 6))
             self.phase_buttons[phase] = button
 
         self.scroll = ScrollableContainer(root)
@@ -117,8 +120,12 @@ class App:
         current = self.views[self.current_phase()]
         current.refresh()
         current.pack(fill="both", expand=True)
+        current_phase = self.current_phase()
         for phase, button in self.phase_buttons.items():
-            button.configure(state="normal" if self._phase_reachable(phase) else "disabled")
+            button.configure(
+                state="normal" if self._phase_reachable(phase) else "disabled",
+                style="PhaseCurrent.TButton" if phase == current_phase else "Phase.TButton",
+            )
 
     def on_state_changed(self) -> None:
         self.render()

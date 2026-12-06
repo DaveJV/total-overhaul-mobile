@@ -6,13 +6,21 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 from typing import Callable
 
+from .style import PALETTE
+
 
 class StepHeader(ttk.Frame):
-    def __init__(self, parent: tk.Misc, title: str, subtitle: str = "") -> None:
+    def __init__(
+        self, parent: tk.Misc, title: str, subtitle: str = "", *, level: str = "section"
+    ) -> None:
         super().__init__(parent)
-        ttk.Label(self, text=title, style="Header.TLabel").pack(anchor="w")
+        title_style = "Title.TLabel" if level == "page" else "Header.TLabel"
+        ttk.Label(self, text=title, style=title_style).pack(anchor="w")
         if subtitle:
-            ttk.Label(self, text=subtitle).pack(anchor="w")
+            subtitle_style = "Subtitle.TLabel" if level == "page" else "TLabel"
+            ttk.Label(
+                self, text=subtitle, style=subtitle_style, wraplength=560, justify="left"
+            ).pack(anchor="w")
 
 
 class PathPicker(ttk.Frame):
@@ -79,6 +87,13 @@ class ProgressPanel(ttk.Frame):
     total, so other stages get an indeterminate bar instead of an estimate.
     """
 
+    _STATE_STYLES = {
+        "pending": "Hint.TLabel",
+        "running": "StepLabel.TLabel",
+        "resumed": "StepLabel.TLabel",
+        "done": "Success.TLabel",
+    }
+
     def __init__(
         self,
         parent: tk.Misc,
@@ -91,13 +106,16 @@ class ProgressPanel(ttk.Frame):
         self.stage_rows: dict[str, ttk.Label] = {}
         self._stage_state: dict[str, str] = {}
         for index, stage in enumerate(stages):
-            label = ttk.Label(self, text=f"{self._display(stage)}: pending")
-            label.grid(row=index, column=0, sticky="w")
+            label = ttk.Label(self, text=f"{self._display(stage)}: pending", style="Hint.TLabel")
+            label.grid(row=index, column=0, sticky="w", pady=1)
             self.stage_rows[stage] = label
-        self.bar = ttk.Progressbar(self, mode="indeterminate")
-        self.bar.grid(row=len(stages), column=0, sticky="we", pady=4)
-        self.elapsed_label = ttk.Label(self, text="elapsed: 0s")
+        self.bar = ttk.Progressbar(
+            self, mode="indeterminate", style="Accent.Horizontal.TProgressbar"
+        )
+        self.bar.grid(row=len(stages), column=0, sticky="we", pady=(8, 4))
+        self.elapsed_label = ttk.Label(self, text="elapsed: 0s", style="Hint.TLabel")
         self.elapsed_label.grid(row=len(stages) + 1, column=0, sticky="w")
+        self.columnconfigure(0, weight=1)
 
     def _display(self, stage: str) -> str:
         return self._labels.get(stage, stage)
@@ -105,7 +123,8 @@ class ProgressPanel(ttk.Frame):
     def set_stage_state(self, stage: str, state: str) -> None:
         self._stage_state[stage] = state
         if stage in self.stage_rows:
-            self.stage_rows[stage].configure(text=f"{self._display(stage)}: {state}")
+            row_style = self._STATE_STYLES.get(state, "TLabel")
+            self.stage_rows[stage].configure(text=f"{self._display(stage)}: {state}", style=row_style)
 
     def set_items(self, stage: str, done: int, total: int) -> None:
         if stage in self.stage_rows:
@@ -133,33 +152,33 @@ class CollapsiblePane(ttk.Frame):
 
     def __init__(self, parent: tk.Misc, title: str = "Advanced") -> None:
         super().__init__(parent)
-        self._expanded = tk.BooleanVar(self, value=False)
-        self.toggle = ttk.Checkbutton(
+        self._expanded = False
+        self._title = title
+        self.toggle = ttk.Button(
             self,
             text=f"▸ {title}",
-            variable=self._expanded,
+            style="Disclosure.TButton",
+            cursor="hand2",
             command=self._on_toggle,
         )
         self.toggle.pack(anchor="w")
-        self._title = title
         self.body = ttk.Frame(self)
 
     def _on_toggle(self) -> None:
-        expanded = self._expanded.get()
-        arrow = "▾" if expanded else "▸"
+        self.set_expanded(not self._expanded)
+
+    def set_expanded(self, value: bool) -> None:
+        self._expanded = bool(value)
+        arrow = "▾" if self._expanded else "▸"
         self.toggle.configure(text=f"{arrow} {self._title}")
-        if expanded:
+        if self._expanded:
             self.body.pack(fill="both", expand=True, anchor="w", pady=(4, 0))
         else:
             self.body.pack_forget()
 
-    def set_expanded(self, value: bool) -> None:
-        self._expanded.set(value)
-        self._on_toggle()
-
     @property
     def expanded(self) -> bool:
-        return bool(self._expanded.get())
+        return self._expanded
 
 
 class ScrollableContainer(ttk.Frame):
@@ -170,7 +189,9 @@ class ScrollableContainer(ttk.Frame):
 
     def __init__(self, parent: tk.Misc) -> None:
         super().__init__(parent)
-        self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0)
+        self.canvas = tk.Canvas(
+            self, highlightthickness=0, borderwidth=0, background=PALETTE["background"]
+        )
         self.scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self.scrollbar.set)
         self.canvas.pack(side="left", fill="both", expand=True)
@@ -199,10 +220,30 @@ class DetailsPane(ttk.Frame):
 
     def __init__(self, parent: tk.Misc) -> None:
         super().__init__(parent)
-        self.text = tk.Text(self, height=6, width=60, wrap="word")
-        self.text.grid(row=0, column=0, columnspan=2, sticky="nsew")
+        self.text = tk.Text(
+            self,
+            height=8,
+            width=60,
+            wrap="word",
+            background=PALETTE["surface"],
+            foreground=PALETTE["text"],
+            insertbackground=PALETTE["text"],
+            selectbackground=PALETTE["accent"],
+            selectforeground=PALETTE["background"],
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=PALETTE["border"],
+            highlightcolor=PALETTE["accent"],
+            padx=8,
+            pady=6,
+            font="TkFixedFont",
+        )
+        self.text.grid(row=0, column=0, columnspan=2, sticky="nsew", pady=(0, 4))
         copy_button = ttk.Button(self, text="Copy", command=self.copy)
         copy_button.grid(row=1, column=1, sticky="e")
+        self.rowconfigure(0, weight=1)
+        self.columnconfigure(0, weight=1)
 
     def set_text(self, value: str) -> None:
         self.text.configure(state="normal")
@@ -214,3 +255,75 @@ class DetailsPane(ttk.Frame):
         value = self.text.get("1.0", "end-1c")
         self.clipboard_clear()
         self.clipboard_append(value)
+
+
+class OptionCard(tk.Frame):
+    """A selectable card: bold title, muted description, the whole card
+    (not just a small indicator dot) is the click target. Used for
+    equal-weight, mutually exclusive choices such as the workflow picker,
+    where a bare row of ``ttk.Radiobutton`` widgets reads as a cramped list
+    rather than a set of real options."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        variable: tk.StringVar,
+        value: str,
+        title: str,
+        description: str,
+        *,
+        command: Callable[[], None] | None = None,
+        wraplength: int = 460,
+    ) -> None:
+        super().__init__(
+            parent,
+            background=PALETTE["surface"],
+            highlightthickness=1,
+            highlightbackground=PALETTE["border"],
+            highlightcolor=PALETTE["accent"],
+            bd=0,
+        )
+        self.variable = variable
+        self.value = value
+        self._command = command
+
+        self.radio = ttk.Radiobutton(
+            self,
+            variable=variable,
+            value=value,
+            style="Card.TRadiobutton",
+            takefocus=True,
+            command=self._on_radio_command,
+        )
+        self.radio.grid(row=0, column=0, rowspan=2, sticky="nw", padx=(10, 6), pady=10)
+        self.title_label = ttk.Label(self, text=title, style="CardTitle.TLabel")
+        self.title_label.grid(row=0, column=1, sticky="w", padx=(0, 10), pady=(10, 0))
+        self.body_label = ttk.Label(
+            self, text=description, style="CardBody.TLabel", wraplength=wraplength, justify="left"
+        )
+        self.body_label.grid(row=1, column=1, sticky="w", padx=(0, 10), pady=(0, 10))
+        self.columnconfigure(1, weight=1)
+
+        for widget in (self, self.title_label, self.body_label):
+            widget.bind("<Button-1>", self._on_click)
+        variable.trace_add("write", lambda *_: self._refresh())
+        self._refresh()
+
+    def _on_click(self, _event: object) -> None:
+        self.radio.invoke()
+
+    def _on_radio_command(self) -> None:
+        if self._command is not None:
+            self._command()
+
+    def _refresh(self) -> None:
+        selected = self.variable.get() == self.value
+        suffix = "Selected" if selected else ""
+        fill = PALETTE["selected"] if selected else PALETTE["surface"]
+        self.configure(
+            background=fill,
+            highlightbackground=PALETTE["accent"] if selected else PALETTE["border"],
+        )
+        self.title_label.configure(style=f"Card{suffix}Title.TLabel")
+        self.body_label.configure(style=f"Card{suffix}Body.TLabel")
+        self.radio.configure(style=f"Card{suffix}.TRadiobutton")

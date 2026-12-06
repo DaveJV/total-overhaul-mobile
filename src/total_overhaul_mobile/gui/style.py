@@ -21,11 +21,15 @@ from tkinter import ttk
 PALETTE = {
     "background": "#1e1e1e",
     "surface": "#262626",
+    "surface_alt": "#2a2a2a",
+    "selected": "#1d3350",
     "text": "#f2f2f2",
     "text_disabled": "#9a9a9a",
     "accent": "#4da6ff",
+    "accent_pressed": "#3b8ddb",
     "border": "#8a8a8a",
     "danger": "#ff6b6b",
+    "success": "#5fd38d",
 }
 
 
@@ -95,6 +99,18 @@ def font_based_padding(root: tk.Misc) -> dict[str, int]:
     }
 
 
+def _named_font(root: tk.Misc, name: str, **kwargs: object) -> str:
+    """Creates a named Tk font once, or reconfigures it if it already exists
+    (so repeated ``configure_styles`` calls on the same interpreter, as in
+    tests, never raise on a duplicate name)."""
+
+    if name in tkfont.names(root):
+        tkfont.Font(root, name=name, exists=True).configure(**kwargs)
+    else:
+        tkfont.Font(root, name=name, **kwargs)
+    return name
+
+
 def configure_styles(root: tk.Misc) -> None:
     style = ttk.Style(root)
     try:
@@ -104,6 +120,18 @@ def configure_styles(root: tk.Misc) -> None:
 
     padding = font_based_padding(root)
     palette = PALETTE
+
+    default_font = tkfont.nametofont("TkDefaultFont")
+    base_family = default_font.actual("family")
+    base_size = default_font.actual("size")
+    title_font = _named_font(
+        root, "TOMTitleFont", family=base_family, size=base_size + 6, weight="bold"
+    )
+    step_font = _named_font(
+        root, "TOMStepFont", family=base_family, size=base_size + 1, weight="bold"
+    )
+    bold_font = _named_font(root, "TOMBoldFont", family=base_family, size=base_size, weight="bold")
+    mono_font = "TkFixedFont"
 
     style.configure(
         ".",
@@ -117,42 +145,130 @@ def configure_styles(root: tk.Misc) -> None:
         foreground=palette["text"],
         padding=padding["small"],
     )
+    style.configure("Disabled.TLabel", foreground=palette["text_disabled"])
+    style.configure("Hint.TLabel", foreground=palette["text_disabled"])
+    style.configure("Error.TLabel", foreground=palette["danger"])
+    style.configure("Success.TLabel", foreground=palette["success"])
+
+    style.configure("Title.TLabel", font=title_font, padding=(0, padding["large"], 0, padding["small"]))
+    style.configure("Subtitle.TLabel", foreground=palette["text_disabled"])
+    style.configure("StepLabel.TLabel", font=step_font, foreground=palette["accent"])
     style.configure(
-        "Disabled.TLabel",
-        foreground=palette["text_disabled"],
+        "Header.TLabel",
+        font="TkHeadingFont" if "TkHeadingFont" in tkfont.names(root) else "TkDefaultFont",
+        padding=padding["large"],
     )
+
+    style.configure("TButton", padding=padding["medium"])
+    style.map("TButton", focuscolor=[("focus", palette["accent"])])
+
     style.configure(
-        "TButton",
+        "Primary.TButton",
         padding=padding["medium"],
+        font=bold_font,
+        background=palette["accent"],
+        foreground=palette["background"],
     )
     style.map(
-        "TButton",
-        focuscolor=[("focus", palette["accent"])],
+        "Primary.TButton",
+        background=[
+            ("disabled", palette["surface"]),
+            ("pressed", palette["accent_pressed"]),
+            ("active", palette["accent_pressed"]),
+        ],
+        foreground=[("disabled", palette["text_disabled"])],
+        focuscolor=[("focus", palette["background"])],
     )
+
     style.configure(
-        "TEntry",
-        padding=padding["small"],
-        bordercolor=palette["border"],
+        "Disclosure.TButton",
+        padding=(padding["small"], padding["small"]),
+        background=palette["background"],
+        foreground=palette["accent"],
+        borderwidth=0,
+        relief="flat",
     )
+    style.map(
+        "Disclosure.TButton",
+        background=[("active", palette["background"]), ("pressed", palette["background"])],
+        foreground=[("active", palette["text"])],
+    )
+
+    style.configure("Phase.TButton", padding=(padding["large"], padding["medium"]))
+    style.configure(
+        "PhaseCurrent.TButton",
+        padding=(padding["large"], padding["medium"]),
+        font=bold_font,
+        background=palette["accent"],
+        foreground=palette["background"],
+    )
+    style.map(
+        "PhaseCurrent.TButton",
+        background=[("disabled", palette["accent"])],
+        foreground=[("disabled", palette["background"])],
+    )
+
+    style.configure("TEntry", padding=padding["small"], bordercolor=palette["border"])
     style.configure(
         "TRadiobutton",
         background=palette["background"],
         foreground=palette["text"],
         focuscolor=palette["accent"],
+        indicatorbackground=palette["surface"],
+        indicatorforeground=palette["accent"],
+    )
+    style.map(
+        "TRadiobutton",
+        indicatorbackground=[("selected", palette["accent"]), ("", palette["surface"])],
+        foreground=[("disabled", palette["text_disabled"])],
     )
     style.configure(
         "TCheckbutton",
         background=palette["background"],
         foreground=palette["text"],
         focuscolor=palette["accent"],
+        indicatorbackground=palette["surface"],
+        indicatorforeground=palette["accent"],
     )
+    style.map(
+        "TCheckbutton",
+        indicatorbackground=[("selected", palette["accent"]), ("", palette["surface"])],
+        foreground=[("disabled", palette["text_disabled"])],
+    )
+
+    # Workflow/option cards (gui.widgets.OptionCard): a label pair per fill
+    # color so the whole card -- indicator included -- repaints consistently
+    # when selection changes.
+    for suffix, fill in (("", palette["surface"]), ("Selected", palette["selected"])):
+        style.configure(f"Card{suffix}Title.TLabel", background=fill, font=bold_font)
+        style.configure(f"Card{suffix}Body.TLabel", background=fill, foreground=palette["text_disabled"])
+        style.configure(
+            f"Card{suffix}.TRadiobutton",
+            background=fill,
+            foreground=palette["text"],
+            focuscolor=palette["accent"],
+            indicatorbackground=palette["surface"],
+        )
+        style.map(
+            f"Card{suffix}.TRadiobutton",
+            indicatorbackground=[("selected", palette["accent"]), ("", palette["surface"])],
+        )
+
     style.configure(
-        "Header.TLabel",
-        font="TkHeadingFont" if "TkHeadingFont" in tkfont.names(root) else "TkDefaultFont",
-        padding=padding["large"],
+        "Accent.Horizontal.TProgressbar",
+        troughcolor=palette["surface"],
+        background=palette["accent"],
+        bordercolor=palette["surface"],
+        lightcolor=palette["accent"],
+        darkcolor=palette["accent"],
+        thickness=12,
     )
+
     for widget_style in ("TButton", "TEntry", "TCheckbutton", "TRadiobutton"):
         style.configure(widget_style, bordercolor=palette["border"])
+
+    # Exposed for widgets.py (Text widgets aren't ttk-themed).
+    root.tom_fonts = {"title": title_font, "step": step_font, "bold": bold_font, "mono": mono_font}
 
 
 def apply_theme(root: tk.Misc) -> str:

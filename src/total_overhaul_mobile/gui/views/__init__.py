@@ -18,9 +18,32 @@ from typing import Callable
 from .. import discovery as discovery_mod
 from .. import model as model_mod
 from .. import validate
-from ..widgets import CollapsiblePane, DetailsPane, PathPicker, ProgressPanel, StepHeader
+from ..widgets import CollapsiblePane, DetailsPane, OptionCard, PathPicker, ProgressPanel, StepHeader
 
 WizardState = model_mod.WizardState
+
+
+def _join_messages(errors: list[str]) -> str:
+    """One line for a single message; a plain bulleted list for several, so
+    the label never reads as a semicolon-spliced run-on sentence."""
+
+    if not errors:
+        return ""
+    if len(errors) == 1:
+        return errors[0]
+    return "\n".join(f"• {message}" for message in errors)
+
+
+def _format_bytes(num_bytes: int) -> str:
+    """Binary-prefixed, human-scaled size -- avoids "0.00 GiB" for the small
+    builds a synthetic fixture (or a tiny real profile) produces."""
+
+    value = float(num_bytes)
+    for unit in ("bytes", "KiB", "MiB"):
+        if value < 1024:
+            return f"{int(value)} {unit}" if unit == "bytes" else f"{value:.2f} {unit}"
+        value /= 1024
+    return f"{value:.2f} GiB"
 
 
 class BaseStepView(ttk.Frame):
@@ -49,7 +72,9 @@ class WorkspaceView(BaseStepView):
         self.picker.pack(fill="x", pady=4)
         self.resume_label = ttk.Label(self, text="")
         self.resume_label.pack(anchor="w")
-        self.error_label = ttk.Label(self, text="", style="Disabled.TLabel")
+        self.error_label = ttk.Label(
+            self, text="", style="Hint.TLabel", wraplength=560, justify="left"
+        )
         self.error_label.pack(anchor="w")
 
     def _changed(self, value: str) -> None:
@@ -61,7 +86,11 @@ class WorkspaceView(BaseStepView):
 
     def _show_errors(self) -> None:
         errors = self.state.validation_errors(self.step_id)
-        self.error_label.configure(text="; ".join(errors))
+        self.error_label.configure(text=_join_messages(errors))
+
+    def refresh(self) -> None:
+        self.picker.value = str(self.state.workspace) if self.state.workspace else ""
+        self._show_errors()
 
 
 class SourcesView(BaseStepView):
@@ -93,7 +122,14 @@ class SourcesView(BaseStepView):
 
     def _show_errors(self) -> None:
         errors = self.state.validation_errors(self.step_id)
-        self.error_label.configure(text="; ".join(errors))
+        self.error_label.configure(text=_join_messages(errors))
+
+    def refresh(self) -> None:
+        self.config_picker.value = str(self.state.sources_config) if self.state.sources_config else ""
+        self.base_picker.value = (
+            str(self.state.sources_base_config) if self.state.sources_base_config else ""
+        )
+        self._show_errors()
 
 
 class InputsView(BaseStepView):
@@ -193,9 +229,11 @@ class InputsView(BaseStepView):
 
     def _show_errors(self) -> None:
         errors = self.state.validation_errors(self.step_id)
-        self.error_label.configure(text="; ".join(errors))
+        self.error_label.configure(text=_join_messages(errors))
 
     def refresh(self) -> None:
+        self.clearance_picker.value = str(self.state.clearance_path) if self.state.clearance_path else ""
+        self.atlas_var.set(self.state.atlas_policy or "")
         self._reload_clearance()
 
 
@@ -230,7 +268,17 @@ class OutputView(BaseStepView):
 
     def _show_errors(self) -> None:
         errors = self.state.validation_errors(self.step_id)
-        self.error_label.configure(text="; ".join(errors))
+        self.error_label.configure(text=_join_messages(errors))
+
+    def refresh(self) -> None:
+        self.staging_picker.value = str(self.state.output_staging) if self.state.output_staging else ""
+        # ``target_var`` is write-traced (_target_changed), so only assign it
+        # when it would actually change -- otherwise the trace's on_change()
+        # re-enters refresh() on every call, once per unrelated state update.
+        current = self.state.output_target_root or ""
+        if self.target_var.get() != current:
+            self.target_var.set(current)
+        self._show_errors()
 
 
 class WorkflowView(BaseStepView):
@@ -269,7 +317,11 @@ class WorkflowView(BaseStepView):
 
     def _show_errors(self) -> None:
         errors = self.state.validation_errors(self.step_id)
-        self.error_label.configure(text="; ".join(errors))
+        self.error_label.configure(text=_join_messages(errors))
+
+    def refresh(self) -> None:
+        self.var.set(self.state.workflow or "")
+        self._show_errors()
 
 
 class ReviewView(BaseStepView):
@@ -609,6 +661,7 @@ class SetupPhaseView(PhaseView):
             self,
             "Setup",
             "Find your game and mods, choose what happens after the build.",
+            level="page",
         ).pack(anchor="w", fill="x")
 
         self.body = ttk.Frame(self)
@@ -621,7 +674,9 @@ class SetupPhaseView(PhaseView):
         nav.pack(fill="x", pady=(8, 0))
         self.micro_back = ttk.Button(nav, text="< Back", command=self._micro_step_back)
         self.micro_back.pack(side="left")
-        self.micro_next = ttk.Button(nav, text="Next >", command=self._micro_step_next)
+        self.micro_next = ttk.Button(
+            nav, text="Next >", style="Primary.TButton", command=self._micro_step_next
+        )
         self.micro_next.pack(side="right")
 
         self.advanced = CollapsiblePane(self, "Advanced: raw paths, presets and the audit file")
@@ -633,11 +688,12 @@ class SetupPhaseView(PhaseView):
     # -- locate ------------------------------------------------------------
     def _build_locate(self, parent: tk.Misc) -> None:
         self.locate_frame = ttk.Frame(parent)
-        ttk.Label(self.locate_frame, text="Step 1 of 3: Locate", style="Header.TLabel").pack(anchor="w")
+        ttk.Label(self.locate_frame, text="Step 1 of 3: Locate", style="StepLabel.TLabel").pack(anchor="w")
         ttk.Label(
             self.locate_frame,
             text="We look in the usual places for Morrowind and your Total Overhaul mod. "
             "Nothing is touched until you confirm a match.",
+            style="Subtitle.TLabel",
             wraplength=560,
             justify="left",
         ).pack(anchor="w", pady=(0, 6))
@@ -667,7 +723,7 @@ class SetupPhaseView(PhaseView):
         self.sources_label = ttk.Label(self.locate_frame, text="", wraplength=560, justify="left")
         self.sources_label.pack(anchor="w", pady=(6, 0))
         self.locate_error = ttk.Label(
-            self.locate_frame, text="", style="Disabled.TLabel", wraplength=560, justify="left"
+            self.locate_frame, text="", style="Hint.TLabel", wraplength=560, justify="left"
         )
         self.locate_error.pack(anchor="w")
 
@@ -697,15 +753,18 @@ class SetupPhaseView(PhaseView):
                 justify="left",
             ).pack(anchor="w")
             return
-        ttk.Label(self.candidates_frame, text="Found:").pack(anchor="w")
+        ttk.Label(self.candidates_frame, text="Found:", style="Subtitle.TLabel").pack(anchor="w")
         for candidate in candidates:
             row = ttk.Frame(self.candidates_frame)
-            row.pack(fill="x", pady=2)
+            row.pack(fill="x", pady=3)
             ttk.Label(row, text=candidate.evidence, wraplength=420, justify="left").pack(
                 side="left", fill="x", expand=True
             )
             ttk.Button(
-                row, text="This looks right", command=lambda c=candidate: self._confirm_morrowind(c)
+                row,
+                text="This looks right",
+                style="Primary.TButton",
+                command=lambda c=candidate: self._confirm_morrowind(c),
             ).pack(side="right")
 
     def _confirm_morrowind(self, candidate: discovery_mod.Candidate) -> None:
@@ -732,15 +791,20 @@ class SetupPhaseView(PhaseView):
                 justify="left",
             ).pack(anchor="w")
             return
-        ttk.Label(self.candidates_frame, text="Likely Total Overhaul mod folder:").pack(anchor="w")
+        ttk.Label(
+            self.candidates_frame, text="Likely Total Overhaul mod folder:", style="Subtitle.TLabel"
+        ).pack(anchor="w")
         for candidate in matches:
             row = ttk.Frame(self.candidates_frame)
-            row.pack(fill="x", pady=2)
+            row.pack(fill="x", pady=3)
             ttk.Label(row, text=candidate.evidence, wraplength=420, justify="left").pack(
                 side="left", fill="x", expand=True
             )
             ttk.Button(
-                row, text="This looks right", command=lambda c=candidate: self._confirm_total_overhaul(c)
+                row,
+                text="This looks right",
+                style="Primary.TButton",
+                command=lambda c=candidate: self._confirm_total_overhaul(c),
             ).pack(side="right")
 
     def _confirm_total_overhaul(self, candidate: discovery_mod.Candidate) -> None:
@@ -769,7 +833,7 @@ class SetupPhaseView(PhaseView):
             )
         else:
             errors.append("Select an openmw.cfg file or its folder (above, or in Advanced).")
-        self.locate_error.configure(text="; ".join(errors))
+        self.locate_error.configure(text=_join_messages(errors))
 
     # -- workflow ------------------------------------------------------------
     _WORKFLOW_CARDS = (
@@ -785,40 +849,52 @@ class SetupPhaseView(PhaseView):
 
     def _build_workflow(self, parent: tk.Misc) -> None:
         self.workflow_frame = ttk.Frame(parent)
-        ttk.Label(self.workflow_frame, text="Step 2 of 3: What happens after the build?", style="Header.TLabel").pack(
-            anchor="w"
-        )
         ttk.Label(
-            self.workflow_frame, text="Choose one. Nothing is chosen for you.", wraplength=560, justify="left"
-        ).pack(anchor="w", pady=(0, 6))
+            self.workflow_frame,
+            text="Step 2 of 3: What happens after the build?",
+            style="StepLabel.TLabel",
+        ).pack(anchor="w")
+        ttk.Label(
+            self.workflow_frame,
+            text="Choose one. Nothing is chosen for you.",
+            style="Subtitle.TLabel",
+            wraplength=560,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 8))
         self.workflow_var = tk.StringVar(self, value=self.state.workflow or "")
         for value, title, desc in self._WORKFLOW_CARDS:
-            ttk.Radiobutton(
+            card = OptionCard(
                 self.workflow_frame,
-                text=f"{title} — {desc}",
-                variable=self.workflow_var,
-                value=value,
+                self.workflow_var,
+                value,
+                title,
+                desc,
                 command=self._workflow_changed,
-            ).pack(anchor="w", fill="x", pady=4)
-        self.workflow_error = ttk.Label(self.workflow_frame, text="", style="Disabled.TLabel")
-        self.workflow_error.pack(anchor="w")
+            )
+            card.pack(anchor="w", fill="x", pady=4)
+        self.workflow_error = ttk.Label(
+            self.workflow_frame, text="", style="Hint.TLabel", wraplength=560, justify="left"
+        )
+        self.workflow_error.pack(anchor="w", pady=(6, 0))
 
     def _workflow_changed(self) -> None:
         self.state.workflow = self.workflow_var.get() or None
         self.workflow_error.configure(
-            text="; ".join(self.state.validation_errors(model_mod.STEP_WORKFLOW))
+            text=_join_messages(self.state.validation_errors(model_mod.STEP_WORKFLOW))
         )
         self.on_change()
 
     # -- confirm / review ------------------------------------------------------------
     def _build_confirm(self, parent: tk.Misc) -> None:
         self.confirm_frame = ttk.Frame(parent)
-        ttk.Label(self.confirm_frame, text="Step 3 of 3: Review & start", style="Header.TLabel").pack(anchor="w")
+        ttk.Label(
+            self.confirm_frame, text="Step 3 of 3: Review & start", style="StepLabel.TLabel"
+        ).pack(anchor="w")
 
         self.audit_status = ttk.Label(self.confirm_frame, text="", wraplength=560, justify="left")
         self.audit_status.pack(anchor="w", pady=(2, 8))
 
-        ttk.Label(self.confirm_frame, text="Textures:").pack(anchor="w")
+        ttk.Label(self.confirm_frame, text="Textures:", style="Subtitle.TLabel").pack(anchor="w")
         self.atlas_var = tk.StringVar(self, value=self.state.atlas_policy or "")
         ttk.Radiobutton(
             self.confirm_frame,
@@ -851,16 +927,26 @@ class SetupPhaseView(PhaseView):
         )
         self.texconv_help.pack(anchor="w")
 
-        target_row = ttk.Frame(self.confirm_frame)
-        target_row.pack(fill="x", pady=6)
-        ttk.Label(target_row, text="Folder on the phone to use:").pack(side="left")
-        self.target_var = tk.StringVar(self, value="")
-        ttk.Entry(target_row, textvariable=self.target_var).pack(side="left", fill="x", expand=True, padx=4)
-        self.target_var.trace_add("write", lambda *_: self._target_changed())
+        self.target_note = ttk.Label(
+            self.confirm_frame,
+            text="Files will go into a Total Overhaul folder on your phone. "
+            "Change the folder in Advanced if you need to.",
+            style="Hint.TLabel",
+            wraplength=560,
+            justify="left",
+        )
+        self.target_note.pack(anchor="w", pady=(6, 0))
 
-        self.confirm_error = ttk.Label(self.confirm_frame, text="", wraplength=560, justify="left")
+        self.confirm_error = ttk.Label(
+            self.confirm_frame, text="", style="Hint.TLabel", wraplength=560, justify="left"
+        )
         self.confirm_error.pack(anchor="w", pady=(4, 0))
-        self.start_button = ttk.Button(self.confirm_frame, text="Continue to Build", command=self._continue)
+        self.start_button = ttk.Button(
+            self.confirm_frame,
+            text="Continue to Build",
+            style="Primary.TButton",
+            command=self._continue,
+        )
         self.start_button.pack(anchor="e", pady=(8, 0))
 
     def _atlas_changed(self) -> None:
@@ -874,11 +960,6 @@ class SetupPhaseView(PhaseView):
         self._refresh_confirm_errors()
         self.on_change()
 
-    def _target_changed(self) -> None:
-        self.state.output_target_root = self.target_var.get() or None
-        self._refresh_confirm_errors()
-        self.on_change()
-
     def _continue(self) -> None:
         if self.is_complete():
             self._on_continue()
@@ -887,7 +968,7 @@ class SetupPhaseView(PhaseView):
         errors: list[str] = []
         errors += self.state.validation_errors(model_mod.STEP_INPUTS)
         errors += self.state.validation_errors(model_mod.STEP_OUTPUT)
-        self.confirm_error.configure(text="; ".join(errors))
+        self.confirm_error.configure(text=_join_messages(errors))
         self.start_button.configure(state="normal" if self.is_complete() else "disabled")
 
     def _maybe_run_audit(self) -> None:
@@ -899,17 +980,18 @@ class SetupPhaseView(PhaseView):
         if self._audit_started_for == key:
             return
         self._audit_started_for = key
-        self.audit_status.configure(text="Checking compatibility automatically...")
+        self.audit_status.configure(style="TLabel", text="Checking compatibility automatically...")
         self._run_audit_cb()
 
     def on_audit_started(self) -> None:
-        self.audit_status.configure(text="Checking compatibility automatically...")
+        self.audit_status.configure(style="TLabel", text="Checking compatibility automatically...")
 
     def on_audit_done(self, result: object = None, error: BaseException | None = None) -> None:
         if error is not None:
             self.audit_status.configure(
+                style="Error.TLabel",
                 text=f"The automatic compatibility check could not finish: {error}. "
-                "See Advanced for details, or fix the game configuration and try again."
+                "See Advanced for details, or fix the game configuration and try again.",
             )
             self._audit_started_for = None
             return
@@ -918,16 +1000,21 @@ class SetupPhaseView(PhaseView):
         unknown = getattr(result, "unknown_count", None)
         if blocked:
             self.audit_status.configure(
+                style="Error.TLabel",
                 text=f"Compatibility check finished: {blocked} item(s) are blocked. "
-                "See Advanced for the details before continuing."
+                "See Advanced for the details before continuing.",
             )
         elif unknown:
             self.audit_status.configure(
+                style="TLabel",
                 text=f"Compatibility check finished: {verified} verified, {unknown} unresolved. "
-                "See Advanced for details."
+                "See Advanced for details.",
             )
         else:
-            self.audit_status.configure(text=f"Compatibility check finished: {verified} item(s) verified, no blockers.")
+            self.audit_status.configure(
+                style="Success.TLabel",
+                text=f"Compatibility check finished: {verified} item(s) verified, no blockers.",
+            )
         self._refresh_confirm_errors()
 
     # -- advanced ------------------------------------------------------------
@@ -965,9 +1052,7 @@ class SetupPhaseView(PhaseView):
             if self.state.output_staging is None and self.state.workspace is not None:
                 self.state.output_staging = self.state.workspace / "build"
             if not self.state.output_target_root:
-                self.target_var.set("/storage/emulated/0/TOM/OpenMW")
-            else:
-                self.target_var.set(self.state.output_target_root)
+                self.state.output_target_root = "/storage/emulated/0/TOM/OpenMW"
             if self.state.atlas_policy:
                 self.atlas_var.set(self.state.atlas_policy)
             self._refresh_confirm_errors()
@@ -1007,7 +1092,9 @@ class BuildPhaseView(PhaseView):
         self._on_build = on_build
         self._on_cancel = on_cancel
 
-        StepHeader(self, "Build", "Create the optimized files for your phone.").pack(anchor="w", fill="x")
+        StepHeader(
+            self, "Build", "Create the optimized files for your phone.", level="page"
+        ).pack(anchor="w", fill="x")
 
         self.summary_label = ttk.Label(self, text="", wraplength=560, justify="left")
         self.summary_label.pack(anchor="w", pady=(0, 6))
@@ -1017,7 +1104,9 @@ class BuildPhaseView(PhaseView):
 
         row = ttk.Frame(self)
         row.pack(fill="x", pady=6)
-        self.build_button = ttk.Button(row, text="Build", command=self._on_build)
+        self.build_button = ttk.Button(
+            row, text="Build", style="Primary.TButton", command=self._on_build
+        )
         self.build_button.pack(side="left")
         self.cancel_button = ttk.Button(row, text="Cancel", command=self._on_cancel, state="disabled")
         self.cancel_button.pack(side="left", padx=4)
@@ -1036,7 +1125,9 @@ class BuildPhaseView(PhaseView):
         self.build_button.configure(state="disabled" if building else "normal")
         self.cancel_button.configure(state="normal" if building else "disabled")
         if building:
-            self.plain_status.configure(text="Building... this can take a while for a large profile.")
+            self.plain_status.configure(
+                style="TLabel", text="Building... this can take a while for a large profile."
+            )
             self.result_label.configure(text="")
 
     def apply_event(self, event: dict) -> None:
@@ -1054,21 +1145,24 @@ class BuildPhaseView(PhaseView):
     def show_result(self, result: dict) -> None:
         self.state.last_build_result = result
         files = result.get("files", 0)
-        size_gib = result.get("bytes", 0) / (1024**3)
         blockers = result.get("deployment_blockers") or []
-        self.summary_label.configure(text=f"Build finished: {files} files, {size_gib:.2f} GiB.")
+        self.summary_label.configure(
+            text=f"Build finished: {files} files, {_format_bytes(result.get('bytes', 0))}."
+        )
         if blockers and not model_mod.baseline_deployment_blockers(blockers):
             self.plain_status.configure(
+                style="Error.TLabel",
                 text="The build finished, but it found problems that must be fixed before this can "
-                "go to a phone. See Advanced for details."
+                "go to a phone. See Advanced for details.",
             )
         elif blockers:
             self.plain_status.configure(
+                style="TLabel",
                 text="The build finished with known limitations that cannot be checked without a "
-                "device. You will be asked to acknowledge them before sending to a phone."
+                "device. You will be asked to acknowledge them before sending to a phone.",
             )
         else:
-            self.plain_status.configure(text="Build finished with no problems found.")
+            self.plain_status.configure(style="Success.TLabel", text="Build finished with no problems found.")
         lines = [f"files: {result.get('files', 0)}", f"bytes: {result.get('bytes', 0)}",
                   f"digest: {result.get('payload_digest', '')}"]
         for item in blockers:
@@ -1077,14 +1171,17 @@ class BuildPhaseView(PhaseView):
                 lines.append(f"  - {sample}")
         self.details.set_text("\n".join(lines))
         self.result_label.configure(
-            text="This build is ready. Choose Transfer & Finish above to continue, or Build again."
+            style="Hint.TLabel",
+            text="This build is ready. Choose Transfer & Finish above to continue, or Build again.",
         )
 
     def show_error(self, exc: BaseException) -> None:
         from .. import messages
 
         entry = messages.lookup(exc)
-        self.plain_status.configure(text=f"{entry.title}: {entry.happened} {entry.next_action}")
+        self.plain_status.configure(
+            style="Error.TLabel", text=f"{entry.title}: {entry.happened} {entry.next_action}"
+        )
         self.details.set_text(messages.format_details(exc))
 
     def refresh(self) -> None:
@@ -1111,7 +1208,9 @@ class TransferPhaseView(PhaseView):
         self._on_connect = on_connect
         self._on_transfer = on_transfer
 
-        StepHeader(self, "Transfer & Finish", "Pick your phone, then send the build.").pack(anchor="w", fill="x")
+        StepHeader(
+            self, "Transfer & Finish", "Pick your phone, then send the build.", level="page"
+        ).pack(anchor="w", fill="x")
 
         self.plain_status = ttk.Label(self, text="", wraplength=560, justify="left")
         self.plain_status.pack(anchor="w", pady=(0, 6))
@@ -1142,9 +1241,13 @@ class TransferPhaseView(PhaseView):
             self, text="", variable=self.baseline_ack_var, command=self._baseline_ack_changed
         )
 
-        self.transfer_error = ttk.Label(self, text="", wraplength=560, justify="left")
+        self.transfer_error = ttk.Label(
+            self, text="", style="Hint.TLabel", wraplength=560, justify="left"
+        )
         self.transfer_error.pack(anchor="w", pady=(4, 0))
-        self.transfer_button = ttk.Button(self, text="Send to phone", command=self._on_transfer)
+        self.transfer_button = ttk.Button(
+            self, text="Send to phone", style="Primary.TButton", command=self._on_transfer
+        )
         self.transfer_button.pack(anchor="e", pady=(8, 0))
 
         self.advanced = CollapsiblePane(self, "Advanced: verification level and raw diagnostics")
@@ -1172,18 +1275,30 @@ class TransferPhaseView(PhaseView):
         self._device_rows = list(rows)
         self.device_var = tk.StringVar(self, value="")
         if not rows:
-            ttk.Label(self.device_rows_frame, text="No phone detected yet. Plug it in or connect wirelessly above, "
-                      "then Refresh devices.").pack(anchor="w")
+            ttk.Label(
+                self.device_rows_frame,
+                text="No phone detected yet. Plug it in or connect wirelessly above, "
+                "then Refresh devices.",
+                style="Hint.TLabel",
+                wraplength=560,
+                justify="left",
+            ).pack(anchor="w")
             return
         for index, row in enumerate(self._device_rows):
             selectable, reason = validate.device_selectable(row)
             text = f"{row.model or row.adb_serial}  ({row.route})"
             if not selectable:
                 text += f"  -- not usable: {reason}"
+            if len(text) > 88:
+                text = text[:85] + "..."
             ttk.Radiobutton(
-                self.device_rows_frame, text=text, variable=self.device_var, value=row.adb_serial,
-                state="normal" if selectable else "disabled", command=self._selected,
-            ).grid(row=index, column=0, sticky="w")
+                self.device_rows_frame,
+                text=text,
+                variable=self.device_var,
+                value=row.adb_serial,
+                state="normal" if selectable else "disabled",
+                command=self._selected,
+            ).grid(row=index, column=0, sticky="w", pady=2)
 
     def _selected(self) -> None:
         serial = self.device_var.get() or None
@@ -1245,14 +1360,19 @@ class TransferPhaseView(PhaseView):
     def apply_event(self, event: dict) -> None:
         kind = event.get("event")
         if kind == "transfer_progress":
-            self.plain_status.configure(text=str(event.get("detail", "Sending...")))
+            self.plain_status.configure(style="TLabel", text=str(event.get("detail", "Sending...")))
 
     def show_result(self, report: dict) -> None:
         self.state.last_deploy_report = report
         if report.get("transfer_complete"):
-            self.plain_status.configure(text="Transfer finished. Verify the game on your phone before deleting anything.")
+            self.plain_status.configure(
+                style="Success.TLabel",
+                text="Transfer finished. Verify the game on your phone before deleting anything.",
+            )
         else:
-            self.plain_status.configure(text="The transfer did not complete. See Advanced for details.")
+            self.plain_status.configure(
+                style="Error.TLabel", text="The transfer did not complete. See Advanced for details."
+            )
         lines = [
             f"route: {report.get('route', '')}",
             f"target: {report.get('target', '')}",
@@ -1265,7 +1385,9 @@ class TransferPhaseView(PhaseView):
         from .. import messages
 
         entry = messages.lookup(exc)
-        self.plain_status.configure(text=f"{entry.title}: {entry.happened} {entry.next_action}")
+        self.plain_status.configure(
+            style="Error.TLabel", text=f"{entry.title}: {entry.happened} {entry.next_action}"
+        )
         self.details.set_text(messages.format_details(exc))
 
     def refresh(self) -> None:
@@ -1277,8 +1399,9 @@ class TransferPhaseView(PhaseView):
         elif not model_mod.baseline_deployment_blockers(blockers):
             self.baseline_ack_var.set(False)
             self.plain_status.configure(
+                style="Error.TLabel",
                 text="This build has problems that cannot be sent to a phone until fixed. "
-                "Go back to Build and see Advanced there for details."
+                "Go back to Build and see Advanced there for details.",
             )
         else:
             lines = [f"{item.get('code')}: {item.get('detail')}" for item in blockers]
@@ -1291,7 +1414,7 @@ class TransferPhaseView(PhaseView):
             self.baseline_ack_var.set(self.state.baseline_limitations_acknowledged())
             self.baseline_ack_check.pack(anchor="w", fill="x")
         errors = self.state.validation_errors(model_mod.STEP_DEVICE)
-        self.transfer_error.configure(text="; ".join(errors))
+        self.transfer_error.configure(text=_join_messages(errors))
         self.transfer_button.configure(state="normal" if not errors else "disabled")
 
 
