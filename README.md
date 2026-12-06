@@ -10,6 +10,12 @@ This branch is the integrated v0.1.0-alpha interface. The single `tom` entry poi
 
 The full-overhaul runtime result is the user-reported Galaxy S24 Ultra run described in [limitations](docs/user/limitations.md). The real ADB backend has also completed a loopback session, using the test-only `--wsa-test-identity` path, against a Windows Subsystem for Android guest with a synthetic fixture: a fresh transfer of 5 files and 41,251 bytes, a resumed apply after a CRLF marker-readback failure, verify-only, a disconnect/reconnect with the identity and journal preserved, a no-write re-apply, and a full SHA-256 readback. That session did not launch the game, so runtime remains unverified. The synthetic acceptance suite covers USB/wireless parity and failure paths that were not reproduced on the loopback guest.
 
+## v0.2.0-beta (planned, not implemented)
+
+[docs/release-beta.md](docs/release-beta.md) specifies a portable Windows x64 setup wizard and frozen CLI for package `0.2.0b1`. It is a plan. The repository does not yet record an accepted GUI build, portable bundle, or packaged smoke result, and the beta integration gate has not run. The supported workflow remains the v0.1.0-alpha CLI documented below.
+
+When implemented, the beta is planned to let a user without a Python installation run `TotalOverhaulMobile.exe` and `tom.exe` from one extracted folder, write the same TOML the CLI reads, and choose build-only, manual transfer, USB ADB, or wireless ADB. The draft user guide is [docs/user/gui.md](docs/user/gui.md); it describes specified behavior only and does not claim a completed implementation.
+
 ## What the tool does
 
 - Reads your existing effective OpenMW configuration, ordered data directories, content list, groundcover list, and fallback archives.
@@ -50,6 +56,8 @@ Full details: [prerequisites](docs/user/prerequisites.md).
 - [USB and wireless deployment](docs/user/deploy.md)
 - [Launcher setup, game folder, and arguments](docs/user/launcher.md)
 - [Reference results, limitations, and evidence](docs/user/limitations.md)
+- [Windows GUI wizard, planned v0.2.0-beta (draft)](docs/user/gui.md)
+- [v0.2.0-beta release plan](docs/release-beta.md)
 - [Changelog](CHANGELOG.md) and [v0.1.0-alpha release notes](docs/release-notes-v0.1.0-alpha.md)
 
 ## Build-only quick start
