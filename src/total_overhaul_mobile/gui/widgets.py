@@ -79,11 +79,19 @@ class ProgressPanel(ttk.Frame):
     total, so other stages get an indeterminate bar instead of an estimate.
     """
 
-    def __init__(self, parent: tk.Misc, stages: tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        parent: tk.Misc,
+        stages: tuple[str, ...],
+        *,
+        labels: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._labels = labels or {}
         self.stage_rows: dict[str, ttk.Label] = {}
+        self._stage_state: dict[str, str] = {}
         for index, stage in enumerate(stages):
-            label = ttk.Label(self, text=f"{stage}: pending")
+            label = ttk.Label(self, text=f"{self._display(stage)}: pending")
             label.grid(row=index, column=0, sticky="w")
             self.stage_rows[stage] = label
         self.bar = ttk.Progressbar(self, mode="indeterminate")
@@ -91,18 +99,99 @@ class ProgressPanel(ttk.Frame):
         self.elapsed_label = ttk.Label(self, text="elapsed: 0s")
         self.elapsed_label.grid(row=len(stages) + 1, column=0, sticky="w")
 
+    def _display(self, stage: str) -> str:
+        return self._labels.get(stage, stage)
+
     def set_stage_state(self, stage: str, state: str) -> None:
+        self._stage_state[stage] = state
         if stage in self.stage_rows:
-            self.stage_rows[stage].configure(text=f"{stage}: {state}")
+            self.stage_rows[stage].configure(text=f"{self._display(stage)}: {state}")
 
     def set_items(self, stage: str, done: int, total: int) -> None:
         if stage in self.stage_rows:
-            self.stage_rows[stage].configure(text=f"{stage}: {done}/{total}")
+            self.stage_rows[stage].configure(text=f"{self._display(stage)}: {done}/{total}")
         if total > 0:
             self.bar.configure(mode="determinate", maximum=total, value=done)
 
+    def current_stage_label(self) -> str:
+        for stage, state in self._stage_state.items():
+            if state in ("running", "resumed"):
+                return self._display(stage)
+        return ""
+
     def set_elapsed(self, seconds: float) -> None:
         self.elapsed_label.configure(text=f"elapsed: {seconds:.0f}s")
+
+
+class CollapsiblePane(ttk.Frame):
+    """An "Advanced" expander: collapsed by default, plain-text toggle.
+
+    The body frame (``self.body``) is always constructed so callers can pack
+    real widgets (existing step views, raw diagnostics) into it regardless of
+    whether it is currently shown; only visibility toggles.
+    """
+
+    def __init__(self, parent: tk.Misc, title: str = "Advanced") -> None:
+        super().__init__(parent)
+        self._expanded = tk.BooleanVar(self, value=False)
+        self.toggle = ttk.Checkbutton(
+            self,
+            text=f"▸ {title}",
+            variable=self._expanded,
+            command=self._on_toggle,
+        )
+        self.toggle.pack(anchor="w")
+        self._title = title
+        self.body = ttk.Frame(self)
+
+    def _on_toggle(self) -> None:
+        expanded = self._expanded.get()
+        arrow = "▾" if expanded else "▸"
+        self.toggle.configure(text=f"{arrow} {self._title}")
+        if expanded:
+            self.body.pack(fill="both", expand=True, anchor="w", pady=(4, 0))
+        else:
+            self.body.pack_forget()
+
+    def set_expanded(self, value: bool) -> None:
+        self._expanded.set(value)
+        self._on_toggle()
+
+    @property
+    def expanded(self) -> bool:
+        return bool(self._expanded.get())
+
+
+class ScrollableContainer(ttk.Frame):
+    """A vertically scrollable region so a small window or long Advanced
+    content never clips below the visible area; the mouse wheel and a
+    visible scrollbar both work. ``self.body`` is where callers pack real
+    content, exactly like a plain ``ttk.Frame``."""
+
+    def __init__(self, parent: tk.Misc) -> None:
+        super().__init__(parent)
+        self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0)
+        self.scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.scrollbar.pack(side="right", fill="y")
+
+        self.body = ttk.Frame(self.canvas)
+        self._window = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
+
+        self.body.bind("<Configure>", self._on_body_configure)
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
+        self.canvas.bind("<Enter>", lambda _e: self.canvas.bind_all("<MouseWheel>", self._on_wheel))
+        self.canvas.bind("<Leave>", lambda _e: self.canvas.unbind_all("<MouseWheel>"))
+
+    def _on_body_configure(self, _event: object) -> None:
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def _on_canvas_configure(self, event: tk.Event) -> None:
+        self.canvas.itemconfigure(self._window, width=event.width)
+
+    def _on_wheel(self, event: tk.Event) -> None:
+        self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
 
 
 class DetailsPane(ttk.Frame):

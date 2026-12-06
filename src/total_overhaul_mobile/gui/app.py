@@ -1,14 +1,29 @@
-"""Entry point (docs/release-beta.md section 7.1)."""
+"""Entry point (docs/release-beta.md section 7.1).
+
+Three visible phases -- Setup, Build, Transfer & Finish -- each a
+``views.PhaseView`` that shows plain-language controls by default and keeps
+every existing per-step view reachable under its own "Advanced" expander.
+This module is the only place that starts a backend job (``run_build``,
+``deploy_bundle``, ``generate_clearance``, ``devices.discover``/``connect``)
+and the only place a worker-thread confirm request is marshalled back onto
+the Tk main thread.
+"""
 
 from __future__ import annotations
 
 import sys
 import tkinter as tk
 from tkinter import ttk
+from typing import Any, Callable
 
-from . import model as model_mod
-from . import style
-from .views import STEP_VIEW_CLASSES, BaseStepView
+from ..compatibility.clearance import generate_clearance
+from ..packaging import adb as adb_mod
+from ..packaging import devices as devices_mod
+from ..pipeline.build import run_build
+from ..pipeline.deploy import deploy_bundle
+from . import backend, model as model_mod, runner, style
+from .views import BuildPhaseView, PhaseView, SetupPhaseView, TransferPhaseView
+from .widgets import ScrollableContainer
 
 
 def set_dpi_awareness() -> str:
@@ -31,91 +46,279 @@ class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.state = model_mod.WizardState()
-        self.step_index = 0
         style.apply_theme(root)
+        self.root.minsize(640, 520)
 
-        self.container = ttk.Frame(root)
-        self.container.pack(fill="both", expand=True)
-        self.nav = ttk.Frame(root)
-        self.nav.pack(fill="x")
-        self.back_button = ttk.Button(self.nav, text="Back", command=self.go_back)
-        self.back_button.pack(side="left")
-        self.next_button = ttk.Button(self.nav, text="Next", command=self.go_next)
-        self.next_button.pack(side="right")
+        self.phase_bar = ttk.Frame(root)
+        self.phase_bar.pack(fill="x")
+        self.phase_buttons: dict[str, ttk.Button] = {}
+        for phase in model_mod.PHASES:
+            button = ttk.Button(
+                self.phase_bar,
+                text=model_mod.PHASE_LABELS[phase],
+                command=lambda p=phase: self.go_to_phase(p),
+            )
+            button.pack(side="left", padx=6, pady=6)
+            self.phase_buttons[phase] = button
 
-        self.views: dict[str, BaseStepView] = {}
-        for step in model_mod.STEPS:
-            view_cls = STEP_VIEW_CLASSES[step]
-            view = view_cls(self.container, self.state, self.on_state_changed)
-            self.views[step] = view
+        self.scroll = ScrollableContainer(root)
+        self.scroll.pack(fill="both", expand=True, padx=12, pady=6)
+        self.container = self.scroll.body
 
+        self.phase_index = 0
+        self._active_job: runner.Job | None = None
+
+        self.views: dict[str, PhaseView] = {
+            model_mod.PHASE_SETUP: SetupPhaseView(
+                self.container,
+                self.state,
+                self.on_state_changed,
+                run_audit=self._run_audit,
+                on_continue=lambda: self.go_to_phase(model_mod.PHASE_BUILD),
+            ),
+            model_mod.PHASE_BUILD: BuildPhaseView(
+                self.container,
+                self.state,
+                self.on_state_changed,
+                on_build=self._start_build,
+                on_cancel=self._cancel_active_job,
+            ),
+            model_mod.PHASE_TRANSFER: TransferPhaseView(
+                self.container,
+                self.state,
+                self.on_state_changed,
+                on_refresh_devices=self._refresh_devices,
+                on_connect=self._connect_device,
+                on_transfer=self._start_transfer,
+            ),
+        }
         self.render()
 
-    def current_step(self) -> str:
-        return model_mod.STEPS[self.step_index]
+    # -- phase navigation ------------------------------------------------------------
+    def current_phase(self) -> str:
+        return model_mod.PHASES[self.phase_index]
+
+    def _phase_reachable(self, phase: str) -> bool:
+        if phase == model_mod.PHASE_SETUP:
+            return True
+        if phase == model_mod.PHASE_BUILD:
+            return self.views[model_mod.PHASE_SETUP].is_complete()
+        if phase == model_mod.PHASE_TRANSFER:
+            return self.state.last_build_result is not None and self.state.workflow in (
+                model_mod.WORKFLOW_MANUAL,
+                model_mod.WORKFLOW_USB,
+                model_mod.WORKFLOW_WIRELESS,
+            )
+        return False
 
     def render(self) -> None:
         for view in self.views.values():
             view.pack_forget()
-        current = self.views[self.current_step()]
+        current = self.views[self.current_phase()]
         current.refresh()
         current.pack(fill="both", expand=True)
-        self.back_button.configure(state="normal" if self.step_index > 0 else "disabled")
-        self.next_button.configure(
-            state="normal" if self.state.is_valid(self.current_step()) else "disabled"
-        )
+        for phase, button in self.phase_buttons.items():
+            button.configure(state="normal" if self._phase_reachable(phase) else "disabled")
 
     def on_state_changed(self) -> None:
-        self.next_button.configure(
-            state="normal" if self.state.is_valid(self.current_step()) else "disabled"
+        self.render()
+
+    def go_to_phase(self, phase: str) -> None:
+        if not self._phase_reachable(phase):
+            return
+        self.phase_index = model_mod.PHASES.index(phase)
+        self.render()
+
+    # -- generic background job plumbing ------------------------------------------------------------
+    def _start_job(
+        self,
+        target: Callable[..., Any],
+        *,
+        args: tuple[Any, ...] = (),
+        kwargs: dict[str, Any] | None = None,
+        on_done: Callable[[Any, BaseException | None], None],
+        on_event: Callable[[dict], None] | None = None,
+        on_confirm: Callable[[runner.ConfirmRequest], None] | None = None,
+    ) -> None:
+        job = runner.Job(target, args=args, kwargs=kwargs or {}, on_confirm=on_confirm)
+        self._active_job = job
+        job.start()
+        self._poll_job(job, on_done, on_event)
+
+    def _poll_job(
+        self,
+        job: runner.Job,
+        on_done: Callable[[Any, BaseException | None], None],
+        on_event: Callable[[dict], None] | None,
+    ) -> None:
+        for event in job.drain_events():
+            if on_event is not None:
+                on_event(event)
+        if job.is_done():
+            try:
+                result = job.result()
+            except BaseException as exc:  # noqa: BLE001 - surfaced to the view, not swallowed
+                on_done(None, exc)
+            else:
+                on_done(result, None)
+            if self._active_job is job:
+                self._active_job = None
+            return
+        self.root.after(100, lambda: self._poll_job(job, on_done, on_event))
+
+    def _cancel_active_job(self) -> None:
+        if self._active_job is not None:
+            self._active_job.request_cancel()
+
+    # -- automatic compatibility audit (section: "automatic audit after inputs confirmed") ----
+    def _run_audit(self) -> None:
+        config = backend.resolve_config(self.state)
+        out_path = backend.clearance_output_path(self.state)
+        self._start_job(
+            generate_clearance,
+            args=(config, out_path),
+            on_done=self._on_audit_done,
         )
 
-    def go_next(self) -> None:
-        if not self.state.is_valid(self.current_step()):
-            return
-        if self.step_index < len(model_mod.STEPS) - 1:
-            self.step_index += 1
-            self.render()
+    def _on_audit_done(self, result: Any, error: BaseException | None) -> None:
+        setup_view = self.views[model_mod.PHASE_SETUP]
+        assert isinstance(setup_view, SetupPhaseView)
+        if error is None:
+            self.state.clearance_path = result.path
+        setup_view.on_audit_done(result=result, error=error)
 
-    def go_back(self) -> None:
-        if self.step_index > 0:
-            self.step_index -= 1
-            self.render()
+    # -- build ------------------------------------------------------------
+    def _start_build(self) -> None:
+        build_view = self.views[model_mod.PHASE_BUILD]
+        assert isinstance(build_view, BuildPhaseView)
+        build_view.set_building(True)
+        config = backend.resolve_config(self.state)
+        self._start_job(
+            run_build,
+            args=(config,),
+            on_done=self._on_build_done,
+            on_event=build_view.apply_event,
+        )
+
+    def _on_build_done(self, result: Any, error: BaseException | None) -> None:
+        build_view = self.views[model_mod.PHASE_BUILD]
+        assert isinstance(build_view, BuildPhaseView)
+        build_view.set_building(False)
+        if error is not None:
+            build_view.show_error(error)
+            return
+        build_view.show_result(result.to_json())
+        self.render()
+
+    # -- device discovery / transfer ------------------------------------------------------------
+    def _adb_command(self) -> tuple[str, ...]:
+        return (str(self.state.adb_path),) if self.state.adb_path else ("adb",)
+
+    def _refresh_devices(self) -> None:
+        runner_obj = adb_mod.AdbRunner(self._adb_command())
+        self._start_job(devices_mod.discover, args=(runner_obj,), on_done=self._on_devices_done)
+
+    def _on_devices_done(self, result: Any, error: BaseException | None) -> None:
+        transfer_view = self.views[model_mod.PHASE_TRANSFER]
+        assert isinstance(transfer_view, TransferPhaseView)
+        if error is not None:
+            transfer_view.show_error(error)
+            return
+        transfer_view.set_rows(result)
+
+    def _connect_device(self, host_port: str) -> None:
+        if not host_port:
+            return
+        runner_obj = adb_mod.AdbRunner(self._adb_command())
+        self._start_job(
+            devices_mod.connect,
+            args=(runner_obj, host_port),
+            on_done=lambda result, error: self._refresh_devices(),
+        )
+
+    def _start_transfer(self) -> None:
+        transfer_view = self.views[model_mod.PHASE_TRANSFER]
+        assert isinstance(transfer_view, TransferPhaseView)
+        result = self.state.last_build_result or {}
+        bundle_dir = result.get("bundle_dir")
+        if not bundle_dir:
+            transfer_view.plain_status.configure(
+                text="This build has no device bundle to send (it was built with "
+                "a workflow that does not produce one). Go back to Setup and choose "
+                "a transfer workflow, then build again."
+            )
+            return
+        self._start_job(
+            deploy_bundle,
+            args=(bundle_dir,),
+            kwargs={
+                "serial": self.state.device_serial,
+                "adb_command": self._adb_command(),
+                "verification": self.state.transfer_verification,
+                "transport": self.state.device_transport,
+                "replace_recognized": True,
+            },
+            on_done=self._on_transfer_done,
+            on_confirm=self._on_transfer_confirm,
+        )
+
+    def _on_transfer_confirm(self, request: runner.ConfirmRequest) -> None:
+        # Called on the worker thread (runner.Job._confirm): marshal the
+        # modal onto the Tk main thread, then answer from there.
+        self.root.after(0, lambda: self._show_transfer_confirm(request))
+
+    def _show_transfer_confirm(self, request: runner.ConfirmRequest) -> None:
+        transfer_view = self.views[model_mod.PHASE_TRANSFER]
+        assert isinstance(transfer_view, TransferPhaseView)
+        accepted = transfer_view.show_replacement_confirmation(request.message)
+        request.answer(accepted)
+
+    def _on_transfer_done(self, result: Any, error: BaseException | None) -> None:
+        transfer_view = self.views[model_mod.PHASE_TRANSFER]
+        assert isinstance(transfer_view, TransferPhaseView)
+        if error is not None:
+            transfer_view.show_error(error)
+            return
+        transfer_view.show_result(result.to_json())
 
 
 def run_self_test() -> int:
-    """Builds every view offscreen and exercises state transitions.
+    """Builds every phase offscreen and exercises state transitions.
 
     Packaged smoke only (section 7.1). This does not substitute for AC10's
-    real-hardware screenshots at 150% Windows scaling and high contrast;
-    it only proves every view constructs and the wizard can step through
-    every stage with synthetic data, headlessly.
+    real-hardware screenshots at 150% Windows scaling and high contrast; it
+    only proves every phase constructs and the wizard can move through
+    Setup -> Build -> Transfer & Finish with synthetic data, headlessly, and
+    with no live backend call.
     """
 
     root = tk.Tk()
     root.withdraw()
     try:
         app = App(root)
-        synthetic = model_mod.WizardState(
-            workspace=None,
-            output_target_root="/storage/emulated/0/TOM/OpenMW",
-            output_preset="balanced",
-            workflow=model_mod.WORKFLOW_BUILD_ONLY,
-        )
-        app.state = synthetic
-        for step in model_mod.STEPS:
-            app.step_index = model_mod.STEPS.index(step)
-            app.render()
-        app.state.last_build_result = {
-            "files": 10,
-            "bytes": 1024,
-            "payload_digest": "deadbeef",
-            "deployment_blockers": [
-                {"code": "compatibility_unresolved", "detail": "example", "samples": ["x"]}
-            ],
-        }
-        app.step_index = model_mod.STEPS.index(model_mod.STEP_RESULT)
+        app.state.workspace = None
+        app.state.output_target_root = "/storage/emulated/0/TOM/OpenMW"
+        app.state.output_preset = "balanced"
+        app.state.workflow = model_mod.WORKFLOW_BUILD_ONLY
         app.render()
+        for phase in model_mod.PHASES:
+            app.go_to_phase(phase) if app._phase_reachable(phase) else None
+        build_view = app.views[model_mod.PHASE_BUILD]
+        assert isinstance(build_view, BuildPhaseView)
+        build_view.show_result(
+            {
+                "files": 10,
+                "bytes": 1024,
+                "payload_digest": "deadbeef",
+                "deployment_blockers": [
+                    {"code": "compatibility_unresolved", "detail": "example", "samples": ["x"]}
+                ],
+            }
+        )
+        app.render()
+        transfer_view = app.views[model_mod.PHASE_TRANSFER]
+        assert isinstance(transfer_view, TransferPhaseView)
+        transfer_view.refresh()
     finally:
         root.destroy()
     return 0

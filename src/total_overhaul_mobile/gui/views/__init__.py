@@ -11,12 +11,14 @@ display/scaling/high-contrast hardware here).
 from __future__ import annotations
 
 import tkinter as tk
+from pathlib import Path
 from tkinter import ttk
 from typing import Callable
 
+from .. import discovery as discovery_mod
 from .. import model as model_mod
 from .. import validate
-from ..widgets import DetailsPane, PathPicker, ProgressPanel, StepHeader
+from ..widgets import CollapsiblePane, DetailsPane, PathPicker, ProgressPanel, StepHeader
 
 WizardState = model_mod.WizardState
 
@@ -540,6 +542,757 @@ class DoneView(BaseStepView):
             "runtime verified: no",
         ]
         self.details.set_text("\n".join(lines))
+
+
+STAGE_LABELS: dict[str, str] = {
+    "inventory": "Scanning your files",
+    "mobile-config": "Writing phone settings",
+    "texture-plan": "Planning image sizes",
+    "atlas": "Preparing shared textures",
+    "textures": "Optimizing textures",
+    "assemble": "Assembling the package",
+    "bundle": "Finishing the package",
+}
+
+
+class PhaseView(ttk.Frame):
+    """A top-level phase (Setup / Build / Transfer & Finish).
+
+    Each phase shows plain-language controls by default and keeps the
+    existing, unchanged per-step views (``WorkspaceView``, ``SourcesView``,
+    ...) alive underneath an "Advanced" expander, so every value they can set
+    stays reachable and every validation rule stays exactly as it was.
+    """
+
+    phase: str = ""
+
+    def __init__(self, parent: tk.Misc, state: WizardState, on_change: Callable[[], None]) -> None:
+        super().__init__(parent)
+        self.state = state
+        self.on_change = on_change
+
+    def refresh(self) -> None:
+        """Called whenever the wizard re-renders this phase."""
+
+    def is_complete(self) -> bool:
+        return all(self.state.is_valid(step) for step in model_mod.phase_steps(self.phase))
+
+
+class SetupPhaseView(PhaseView):
+    """Locate -> Workflow -> Review & start, in plain language.
+
+    Writes the exact same ``WizardState`` fields the Advanced panel's
+    ``WorkspaceView``/``SourcesView``/``InputsView``/``OutputView``/
+    ``WorkflowView``/``ReviewView`` read, so nothing here is a parallel
+    source of truth.
+    """
+
+    phase = model_mod.PHASE_SETUP
+    _MICRO_LOCATE, _MICRO_WORKFLOW, _MICRO_CONFIRM = range(3)
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        state: WizardState,
+        on_change: Callable[[], None],
+        *,
+        run_audit: Callable[[], None],
+        on_continue: Callable[[], None],
+    ) -> None:
+        super().__init__(parent, state, on_change)
+        self._run_audit_cb = run_audit
+        self._on_continue = on_continue
+        self._micro = self._MICRO_LOCATE
+        self._audit_started_for: tuple[object, object] | None = None
+
+        StepHeader(
+            self,
+            "Setup",
+            "Find your game and mods, choose what happens after the build.",
+        ).pack(anchor="w", fill="x")
+
+        self.body = ttk.Frame(self)
+        self.body.pack(fill="both", expand=True)
+        self._build_locate(self.body)
+        self._build_workflow(self.body)
+        self._build_confirm(self.body)
+
+        nav = ttk.Frame(self)
+        nav.pack(fill="x", pady=(8, 0))
+        self.micro_back = ttk.Button(nav, text="< Back", command=self._micro_step_back)
+        self.micro_back.pack(side="left")
+        self.micro_next = ttk.Button(nav, text="Next >", command=self._micro_step_next)
+        self.micro_next.pack(side="right")
+
+        self.advanced = CollapsiblePane(self, "Advanced: raw paths, presets and the audit file")
+        self.advanced.pack(fill="both", expand=True, pady=(8, 0))
+        self._build_advanced(self.advanced.body)
+
+        self._show_micro(self._MICRO_LOCATE)
+
+    # -- locate ------------------------------------------------------------
+    def _build_locate(self, parent: tk.Misc) -> None:
+        self.locate_frame = ttk.Frame(parent)
+        ttk.Label(self.locate_frame, text="Step 1 of 3: Locate", style="Header.TLabel").pack(anchor="w")
+        ttk.Label(
+            self.locate_frame,
+            text="We look in the usual places for Morrowind and your Total Overhaul mod. "
+            "Nothing is touched until you confirm a match.",
+            wraplength=560,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 6))
+
+        self.workspace_label = ttk.Label(self.locate_frame, text="")
+        self.workspace_label.pack(anchor="w")
+        ws_row = ttk.Frame(self.locate_frame)
+        ws_row.pack(fill="x", pady=2)
+        self.use_suggested_workspace_button = ttk.Button(
+            ws_row, text="Use suggested folder", command=self._use_suggested_workspace
+        )
+        self.use_suggested_workspace_button.pack(side="left")
+        self.browse_workspace_button = ttk.Button(
+            ws_row, text="Choose a different folder...", command=self._browse_workspace
+        )
+        self.browse_workspace_button.pack(side="left", padx=4)
+
+        self.find_automatically_button = ttk.Button(
+            self.locate_frame,
+            text="Find Morrowind & Total Overhaul automatically",
+            command=self._find_automatically,
+        )
+        self.find_automatically_button.pack(anchor="w", pady=(10, 2))
+        self.candidates_frame = ttk.Frame(self.locate_frame)
+        self.candidates_frame.pack(fill="both", expand=True)
+
+        self.sources_label = ttk.Label(self.locate_frame, text="", wraplength=560, justify="left")
+        self.sources_label.pack(anchor="w", pady=(6, 0))
+        self.locate_error = ttk.Label(
+            self.locate_frame, text="", style="Disabled.TLabel", wraplength=560, justify="left"
+        )
+        self.locate_error.pack(anchor="w")
+
+    def _use_suggested_workspace(self) -> None:
+        self.state.workspace = Path.home() / "Documents" / "TOM Workspace"
+        self._refresh_locate()
+        self.on_change()
+
+    def _browse_workspace(self) -> None:
+        from tkinter import filedialog
+
+        value = filedialog.askdirectory()
+        if value:
+            self.state.workspace = Path(value)
+            self._refresh_locate()
+            self.on_change()
+
+    def _find_automatically(self) -> None:
+        for widget in self.candidates_frame.winfo_children():
+            widget.destroy()
+        candidates = discovery_mod.find_morrowind_candidates()
+        if not candidates:
+            ttk.Label(
+                self.candidates_frame,
+                text="Nothing found in the usual places. Use Advanced below to browse manually.",
+                wraplength=520,
+                justify="left",
+            ).pack(anchor="w")
+            return
+        ttk.Label(self.candidates_frame, text="Found:").pack(anchor="w")
+        for candidate in candidates:
+            row = ttk.Frame(self.candidates_frame)
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=candidate.evidence, wraplength=420, justify="left").pack(
+                side="left", fill="x", expand=True
+            )
+            ttk.Button(
+                row, text="This looks right", command=lambda c=candidate: self._confirm_morrowind(c)
+            ).pack(side="right")
+
+    def _confirm_morrowind(self, candidate: discovery_mod.Candidate) -> None:
+        cfg = candidate.path / "openmw.cfg"
+        self.state.sources_config = cfg if cfg.is_file() else candidate.path
+        self._refresh_locate()
+        self._find_total_overhaul()
+        self.on_change()
+
+    def _find_total_overhaul(self) -> None:
+        if self.state.sources_config is None:
+            return
+        roots = discovery_mod.search_roots_from_config(self.state.sources_config)
+        matches = discovery_mod.find_total_overhaul_candidates(roots)
+        for widget in self.candidates_frame.winfo_children():
+            widget.destroy()
+        if not matches:
+            ttk.Label(
+                self.candidates_frame,
+                text='Morrowind confirmed. No folder named "Total Overhaul" was found among '
+                "its configured data folders; use Advanced to set the mod folder manually "
+                "if you have one.",
+                wraplength=520,
+                justify="left",
+            ).pack(anchor="w")
+            return
+        ttk.Label(self.candidates_frame, text="Likely Total Overhaul mod folder:").pack(anchor="w")
+        for candidate in matches:
+            row = ttk.Frame(self.candidates_frame)
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=candidate.evidence, wraplength=420, justify="left").pack(
+                side="left", fill="x", expand=True
+            )
+            ttk.Button(
+                row, text="This looks right", command=lambda c=candidate: self._confirm_total_overhaul(c)
+            ).pack(side="right")
+
+    def _confirm_total_overhaul(self, candidate: discovery_mod.Candidate) -> None:
+        self.state.sources_mod_root = candidate.path
+        self._refresh_locate()
+        self.on_change()
+
+    def _refresh_locate(self) -> None:
+        self.workspace_label.configure(text=f"Workspace: {self.state.workspace or '(not set)'}")
+        self.sources_label.configure(
+            text=(
+                f"Game configuration: {self.state.sources_config or '(not found yet)'}\n"
+                f"Total Overhaul folder: {self.state.sources_mod_root or '(not set)'}"
+            )
+        )
+        errors: list[str] = []
+        if self.state.workspace is not None:
+            errors += validate.workspace_errors(self.state.workspace)
+        else:
+            errors.append("A workspace folder is required.")
+        if self.state.sources_config is not None:
+            errors += validate.source_config_errors(
+                self.state.sources_config,
+                base_config=self.state.sources_base_config,
+                settings=self.state.sources_settings,
+            )
+        else:
+            errors.append("Select an openmw.cfg file or its folder (above, or in Advanced).")
+        self.locate_error.configure(text="; ".join(errors))
+
+    # -- workflow ------------------------------------------------------------
+    _WORKFLOW_CARDS = (
+        (model_mod.WORKFLOW_BUILD_ONLY, "Build only",
+         "Create the optimized files on this PC. Nothing is sent anywhere."),
+        (model_mod.WORKFLOW_MANUAL, "Build, then I'll copy it myself",
+         "Create the files; you copy them to your phone however you like."),
+        (model_mod.WORKFLOW_USB, "Build, then send over USB",
+         "Create the files, then send them to your phone over a USB cable."),
+        (model_mod.WORKFLOW_WIRELESS, "Build, then send over Wi-Fi",
+         "Create the files, then send them to your phone wirelessly."),
+    )
+
+    def _build_workflow(self, parent: tk.Misc) -> None:
+        self.workflow_frame = ttk.Frame(parent)
+        ttk.Label(self.workflow_frame, text="Step 2 of 3: What happens after the build?", style="Header.TLabel").pack(
+            anchor="w"
+        )
+        ttk.Label(
+            self.workflow_frame, text="Choose one. Nothing is chosen for you.", wraplength=560, justify="left"
+        ).pack(anchor="w", pady=(0, 6))
+        self.workflow_var = tk.StringVar(self, value=self.state.workflow or "")
+        for value, title, desc in self._WORKFLOW_CARDS:
+            ttk.Radiobutton(
+                self.workflow_frame,
+                text=f"{title} — {desc}",
+                variable=self.workflow_var,
+                value=value,
+                command=self._workflow_changed,
+            ).pack(anchor="w", fill="x", pady=4)
+        self.workflow_error = ttk.Label(self.workflow_frame, text="", style="Disabled.TLabel")
+        self.workflow_error.pack(anchor="w")
+
+    def _workflow_changed(self) -> None:
+        self.state.workflow = self.workflow_var.get() or None
+        self.workflow_error.configure(
+            text="; ".join(self.state.validation_errors(model_mod.STEP_WORKFLOW))
+        )
+        self.on_change()
+
+    # -- confirm / review ------------------------------------------------------------
+    def _build_confirm(self, parent: tk.Misc) -> None:
+        self.confirm_frame = ttk.Frame(parent)
+        ttk.Label(self.confirm_frame, text="Step 3 of 3: Review & start", style="Header.TLabel").pack(anchor="w")
+
+        self.audit_status = ttk.Label(self.confirm_frame, text="", wraplength=560, justify="left")
+        self.audit_status.pack(anchor="w", pady=(2, 8))
+
+        ttk.Label(self.confirm_frame, text="Textures:").pack(anchor="w")
+        self.atlas_var = tk.StringVar(self, value=self.state.atlas_policy or "")
+        ttk.Radiobutton(
+            self.confirm_frame,
+            text="Keep original textures (recommended — no extra tools needed)",
+            variable=self.atlas_var,
+            value=model_mod.ATLAS_KEEP_ORIGINAL,
+            command=self._atlas_changed,
+        ).pack(anchor="w")
+        ttk.Radiobutton(
+            self.confirm_frame,
+            text="Advanced: byte-identical shared textures (needs a specific texconv tool)",
+            variable=self.atlas_var,
+            value=model_mod.ATLAS_PINNED_REQUIRED,
+            command=self._atlas_changed,
+        ).pack(anchor="w")
+        self.texconv_row = ttk.Frame(self.confirm_frame)
+        self.texconv_picker = PathPicker(self.texconv_row, "texconv.exe", on_change=self._texconv_changed)
+        self.texconv_picker.pack(fill="x")
+        self.texconv_help = ttk.Label(
+            self.texconv_row,
+            text=(
+                f"Must match the pinned build exactly "
+                f"(sha256 {validate.PINNED_TEXCONV_SHA256[:16]}...). Get it from the project's "
+                "release page and point this at the .exe; a mismatch is refused, nothing is built "
+                "with the wrong encoder."
+            ),
+            style="Disabled.TLabel",
+            wraplength=520,
+            justify="left",
+        )
+        self.texconv_help.pack(anchor="w")
+
+        target_row = ttk.Frame(self.confirm_frame)
+        target_row.pack(fill="x", pady=6)
+        ttk.Label(target_row, text="Folder on the phone to use:").pack(side="left")
+        self.target_var = tk.StringVar(self, value="")
+        ttk.Entry(target_row, textvariable=self.target_var).pack(side="left", fill="x", expand=True, padx=4)
+        self.target_var.trace_add("write", lambda *_: self._target_changed())
+
+        self.confirm_error = ttk.Label(self.confirm_frame, text="", wraplength=560, justify="left")
+        self.confirm_error.pack(anchor="w", pady=(4, 0))
+        self.start_button = ttk.Button(self.confirm_frame, text="Continue to Build", command=self._continue)
+        self.start_button.pack(anchor="e", pady=(8, 0))
+
+    def _atlas_changed(self) -> None:
+        self.state.atlas_policy = self.atlas_var.get() or None
+        self.texconv_row.pack(fill="x") if self.state.atlas_policy == model_mod.ATLAS_PINNED_REQUIRED else self.texconv_row.pack_forget()
+        self._refresh_confirm_errors()
+        self.on_change()
+
+    def _texconv_changed(self, value: str) -> None:
+        self.state.texconv_path = Path(value) if value else None
+        self._refresh_confirm_errors()
+        self.on_change()
+
+    def _target_changed(self) -> None:
+        self.state.output_target_root = self.target_var.get() or None
+        self._refresh_confirm_errors()
+        self.on_change()
+
+    def _continue(self) -> None:
+        if self.is_complete():
+            self._on_continue()
+
+    def _refresh_confirm_errors(self) -> None:
+        errors: list[str] = []
+        errors += self.state.validation_errors(model_mod.STEP_INPUTS)
+        errors += self.state.validation_errors(model_mod.STEP_OUTPUT)
+        self.confirm_error.configure(text="; ".join(errors))
+        self.start_button.configure(state="normal" if self.is_complete() else "disabled")
+
+    def _maybe_run_audit(self) -> None:
+        key = (self.state.sources_config, self.state.workspace)
+        if self.state.sources_config is None or self.state.workspace is None:
+            return
+        if self.state.clearance_path is not None and self.state.clearance_path.is_file():
+            return
+        if self._audit_started_for == key:
+            return
+        self._audit_started_for = key
+        self.audit_status.configure(text="Checking compatibility automatically...")
+        self._run_audit_cb()
+
+    def on_audit_started(self) -> None:
+        self.audit_status.configure(text="Checking compatibility automatically...")
+
+    def on_audit_done(self, result: object = None, error: BaseException | None = None) -> None:
+        if error is not None:
+            self.audit_status.configure(
+                text=f"The automatic compatibility check could not finish: {error}. "
+                "See Advanced for details, or fix the game configuration and try again."
+            )
+            self._audit_started_for = None
+            return
+        verified = getattr(result, "verified_count", None)
+        blocked = getattr(result, "blocked_count", None)
+        unknown = getattr(result, "unknown_count", None)
+        if blocked:
+            self.audit_status.configure(
+                text=f"Compatibility check finished: {blocked} item(s) are blocked. "
+                "See Advanced for the details before continuing."
+            )
+        elif unknown:
+            self.audit_status.configure(
+                text=f"Compatibility check finished: {verified} verified, {unknown} unresolved. "
+                "See Advanced for details."
+            )
+        else:
+            self.audit_status.configure(text=f"Compatibility check finished: {verified} item(s) verified, no blockers.")
+        self._refresh_confirm_errors()
+
+    # -- advanced ------------------------------------------------------------
+    def _build_advanced(self, parent: tk.Misc) -> None:
+        self.adv_workspace = WorkspaceView(parent, self.state, self.on_change)
+        self.adv_workspace.pack(fill="x", pady=4)
+        self.adv_sources = SourcesView(parent, self.state, self.on_change)
+        self.adv_sources.pack(fill="x", pady=4)
+        self.adv_inputs = InputsView(parent, self.state, self.on_change)
+        self.adv_inputs.pack(fill="x", pady=4)
+        self.adv_output = OutputView(parent, self.state, self.on_change)
+        self.adv_output.pack(fill="x", pady=4)
+        self.adv_workflow = WorkflowView(parent, self.state, self.on_change)
+        self.adv_workflow.pack(fill="x", pady=4)
+        self.adv_review = ReviewView(parent, self.state, self.on_change)
+        self.adv_review.pack(fill="both", expand=True, pady=4)
+
+    def _refresh_advanced(self) -> None:
+        for view in (
+            self.adv_workspace, self.adv_sources, self.adv_inputs,
+            self.adv_output, self.adv_workflow, self.adv_review,
+        ):
+            view.refresh()
+
+    # -- micro-step nav ------------------------------------------------------------
+    def _show_micro(self, index: int) -> None:
+        self._micro = index
+        for frame in (self.locate_frame, self.workflow_frame, self.confirm_frame):
+            frame.pack_forget()
+        frame = (self.locate_frame, self.workflow_frame, self.confirm_frame)[index]
+        frame.pack(fill="both", expand=True)
+        self.micro_back.configure(state="normal" if index > 0 else "disabled")
+        self.micro_next.configure(state="normal" if index < self._MICRO_CONFIRM else "disabled")
+        if index == self._MICRO_CONFIRM:
+            if self.state.output_staging is None and self.state.workspace is not None:
+                self.state.output_staging = self.state.workspace / "build"
+            if not self.state.output_target_root:
+                self.target_var.set("/storage/emulated/0/TOM/OpenMW")
+            else:
+                self.target_var.set(self.state.output_target_root)
+            if self.state.atlas_policy:
+                self.atlas_var.set(self.state.atlas_policy)
+            self._refresh_confirm_errors()
+            self._maybe_run_audit()
+
+    def _micro_step_next(self) -> None:
+        if self._micro < self._MICRO_CONFIRM:
+            self._show_micro(self._micro + 1)
+
+    def _micro_step_back(self) -> None:
+        if self._micro > 0:
+            self._show_micro(self._micro - 1)
+
+    def refresh(self) -> None:
+        self._refresh_locate()
+        self._refresh_advanced()
+        if self._micro == self._MICRO_CONFIRM:
+            self._refresh_confirm_errors()
+
+
+class BuildPhaseView(PhaseView):
+    """Plain progress + an Advanced pane with the raw stage list."""
+
+    phase = model_mod.PHASE_BUILD
+    STAGES = BuildView.STAGES
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        state: WizardState,
+        on_change: Callable[[], None],
+        *,
+        on_build: Callable[[], None],
+        on_cancel: Callable[[], None],
+    ) -> None:
+        super().__init__(parent, state, on_change)
+        self._on_build = on_build
+        self._on_cancel = on_cancel
+
+        StepHeader(self, "Build", "Create the optimized files for your phone.").pack(anchor="w", fill="x")
+
+        self.summary_label = ttk.Label(self, text="", wraplength=560, justify="left")
+        self.summary_label.pack(anchor="w", pady=(0, 6))
+
+        self.plain_status = ttk.Label(self, text="Ready to build.", wraplength=560, justify="left")
+        self.plain_status.pack(anchor="w")
+
+        row = ttk.Frame(self)
+        row.pack(fill="x", pady=6)
+        self.build_button = ttk.Button(row, text="Build", command=self._on_build)
+        self.build_button.pack(side="left")
+        self.cancel_button = ttk.Button(row, text="Cancel", command=self._on_cancel, state="disabled")
+        self.cancel_button.pack(side="left", padx=4)
+
+        self.result_label = ttk.Label(self, text="", wraplength=560, justify="left")
+        self.result_label.pack(anchor="w", pady=(6, 0))
+
+        self.advanced = CollapsiblePane(self, "Advanced: stage list and raw diagnostics")
+        self.advanced.pack(fill="both", expand=True, pady=(8, 0))
+        self.progress = ProgressPanel(self.advanced.body, self.STAGES, labels=STAGE_LABELS)
+        self.progress.pack(fill="both", expand=True)
+        self.details = DetailsPane(self.advanced.body)
+        self.details.pack(fill="both", expand=True, pady=(6, 0))
+
+    def set_building(self, building: bool) -> None:
+        self.build_button.configure(state="disabled" if building else "normal")
+        self.cancel_button.configure(state="normal" if building else "disabled")
+        if building:
+            self.plain_status.configure(text="Building... this can take a while for a large profile.")
+            self.result_label.configure(text="")
+
+    def apply_event(self, event: dict) -> None:
+        kind = event.get("event")
+        stage = event.get("stage", "")
+        if kind == "stage_started":
+            self.progress.set_stage_state(stage, "resumed" if event.get("resumed") else "running")
+            label = STAGE_LABELS.get(stage, stage)
+            self.plain_status.configure(text=f"Building... {label.lower()}.")
+        elif kind == "stage_finished":
+            self.progress.set_stage_state(stage, "done")
+        elif kind == "items":
+            self.progress.set_items(stage, event.get("done", 0), event.get("total", 0))
+
+    def show_result(self, result: dict) -> None:
+        self.state.last_build_result = result
+        files = result.get("files", 0)
+        size_gib = result.get("bytes", 0) / (1024**3)
+        blockers = result.get("deployment_blockers") or []
+        self.summary_label.configure(text=f"Build finished: {files} files, {size_gib:.2f} GiB.")
+        if blockers and not model_mod.baseline_deployment_blockers(blockers):
+            self.plain_status.configure(
+                text="The build finished, but it found problems that must be fixed before this can "
+                "go to a phone. See Advanced for details."
+            )
+        elif blockers:
+            self.plain_status.configure(
+                text="The build finished with known limitations that cannot be checked without a "
+                "device. You will be asked to acknowledge them before sending to a phone."
+            )
+        else:
+            self.plain_status.configure(text="Build finished with no problems found.")
+        lines = [f"files: {result.get('files', 0)}", f"bytes: {result.get('bytes', 0)}",
+                  f"digest: {result.get('payload_digest', '')}"]
+        for item in blockers:
+            lines.append(f"{item.get('code')}: {item.get('detail')}")
+            for sample in item.get("samples", [])[:5]:
+                lines.append(f"  - {sample}")
+        self.details.set_text("\n".join(lines))
+        self.result_label.configure(
+            text="This build is ready. Choose Transfer & Finish above to continue, or Build again."
+        )
+
+    def show_error(self, exc: BaseException) -> None:
+        from .. import messages
+
+        entry = messages.lookup(exc)
+        self.plain_status.configure(text=f"{entry.title}: {entry.happened} {entry.next_action}")
+        self.details.set_text(messages.format_details(exc))
+
+    def refresh(self) -> None:
+        pass
+
+
+class TransferPhaseView(PhaseView):
+    """Device selection, baseline acknowledgment, transfer and finish."""
+
+    phase = model_mod.PHASE_TRANSFER
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        state: WizardState,
+        on_change: Callable[[], None],
+        *,
+        on_refresh_devices: Callable[[], None],
+        on_connect: Callable[[str], None],
+        on_transfer: Callable[[], None],
+    ) -> None:
+        super().__init__(parent, state, on_change)
+        self._on_refresh_devices = on_refresh_devices
+        self._on_connect = on_connect
+        self._on_transfer = on_transfer
+
+        StepHeader(self, "Transfer & Finish", "Pick your phone, then send the build.").pack(anchor="w", fill="x")
+
+        self.plain_status = ttk.Label(self, text="", wraplength=560, justify="left")
+        self.plain_status.pack(anchor="w", pady=(0, 6))
+
+        self.device_rows_frame = ttk.Frame(self)
+        self.device_rows_frame.pack(fill="both", expand=True)
+        self.device_var = tk.StringVar(self, value="")
+        self._device_rows: list = []
+
+        connect_row = ttk.Frame(self)
+        connect_row.pack(fill="x", pady=4)
+        self.connect_var = tk.StringVar(self, value="")
+        ttk.Label(connect_row, text="Or connect wirelessly (host:port):").pack(side="left")
+        ttk.Entry(connect_row, textvariable=self.connect_var).pack(side="left", fill="x", expand=True, padx=4)
+        ttk.Button(connect_row, text="Connect", command=lambda: self._on_connect(self.connect_var.get())).pack(
+            side="left"
+        )
+        ttk.Button(connect_row, text="Refresh devices", command=self._on_refresh_devices).pack(side="left", padx=4)
+
+        self.confirm_var = tk.BooleanVar(self, value=False)
+        self.confirm_check = ttk.Checkbutton(
+            self, text="I confirm this is the correct phone", variable=self.confirm_var, command=self._confirm_changed
+        )
+        self.confirm_check.pack(anchor="w")
+
+        self.baseline_ack_var = tk.BooleanVar(self, value=False)
+        self.baseline_ack_check = ttk.Checkbutton(
+            self, text="", variable=self.baseline_ack_var, command=self._baseline_ack_changed
+        )
+
+        self.transfer_error = ttk.Label(self, text="", wraplength=560, justify="left")
+        self.transfer_error.pack(anchor="w", pady=(4, 0))
+        self.transfer_button = ttk.Button(self, text="Send to phone", command=self._on_transfer)
+        self.transfer_button.pack(anchor="e", pady=(8, 0))
+
+        self.advanced = CollapsiblePane(self, "Advanced: verification level and raw diagnostics")
+        self.advanced.pack(fill="both", expand=True, pady=(8, 0))
+        self.verification_var = tk.StringVar(self, value=state.transfer_verification)
+        ver_row = ttk.Frame(self.advanced.body)
+        ver_row.pack(fill="x")
+        ttk.Radiobutton(
+            ver_row, text="sizes", variable=self.verification_var, value="sizes", command=self._verification_changed
+        ).pack(side="left")
+        ttk.Radiobutton(
+            ver_row, text="full (opt-in, slower)", variable=self.verification_var, value="full",
+            command=self._verification_changed,
+        ).pack(side="left")
+        self.details = DetailsPane(self.advanced.body)
+        self.details.pack(fill="both", expand=True, pady=(6, 0))
+
+    def _verification_changed(self) -> None:
+        self.state.transfer_verification = self.verification_var.get()
+        self.on_change()
+
+    def set_rows(self, rows) -> None:
+        for widget in self.device_rows_frame.winfo_children():
+            widget.destroy()
+        self._device_rows = list(rows)
+        self.device_var = tk.StringVar(self, value="")
+        if not rows:
+            ttk.Label(self.device_rows_frame, text="No phone detected yet. Plug it in or connect wirelessly above, "
+                      "then Refresh devices.").pack(anchor="w")
+            return
+        for index, row in enumerate(self._device_rows):
+            selectable, reason = validate.device_selectable(row)
+            text = f"{row.model or row.adb_serial}  ({row.route})"
+            if not selectable:
+                text += f"  -- not usable: {reason}"
+            ttk.Radiobutton(
+                self.device_rows_frame, text=text, variable=self.device_var, value=row.adb_serial,
+                state="normal" if selectable else "disabled", command=self._selected,
+            ).grid(row=index, column=0, sticky="w")
+
+    def _selected(self) -> None:
+        serial = self.device_var.get() or None
+        if serial is not None and self.state.device_transport is not None:
+            row = next((r for r in self._device_rows if r.adb_serial == serial), None)
+            if row is not None:
+                mismatch = validate.transport_mismatch_errors(row, self.state.device_transport)
+                if mismatch:
+                    self.state.warnings = mismatch
+                    self.device_var.set("")
+                    self.state.device_serial = None
+                    self._reset_confirmations()
+                    self.on_change()
+                    return
+        self.state.device_serial = serial
+        self._reset_confirmations()
+        self.on_change()
+
+    def _reset_confirmations(self) -> None:
+        self.state.device_identity_confirmed = False
+        self.state.set_baseline_limitations_acknowledged(False)
+        self.confirm_var.set(False)
+        self.baseline_ack_var.set(False)
+
+    def _confirm_changed(self) -> None:
+        self.state.device_identity_confirmed = bool(self.confirm_var.get())
+        self.on_change()
+
+    def _baseline_ack_changed(self) -> None:
+        self.state.set_baseline_limitations_acknowledged(bool(self.baseline_ack_var.get()))
+        self.on_change()
+
+    def show_replacement_confirmation(self, prompt: str) -> bool:
+        """Modal; default button is Cancel."""
+
+        dialog = tk.Toplevel(self)
+        dialog.title("Confirm replacement")
+        ttk.Label(dialog, text=prompt, wraplength=400, justify="left").pack(padx=12, pady=12)
+        result = {"value": False}
+
+        def accept() -> None:
+            result["value"] = True
+            dialog.destroy()
+
+        def cancel() -> None:
+            result["value"] = False
+            dialog.destroy()
+
+        buttons = ttk.Frame(dialog)
+        buttons.pack(pady=8)
+        cancel_button = ttk.Button(buttons, text="Cancel", command=cancel)
+        cancel_button.pack(side="right", padx=4)
+        ttk.Button(buttons, text="Replace", command=accept).pack(side="right")
+        cancel_button.focus_set()
+        dialog.grab_set()
+        dialog.wait_window()
+        return result["value"]
+
+    def apply_event(self, event: dict) -> None:
+        kind = event.get("event")
+        if kind == "transfer_progress":
+            self.plain_status.configure(text=str(event.get("detail", "Sending...")))
+
+    def show_result(self, report: dict) -> None:
+        self.state.last_deploy_report = report
+        if report.get("transfer_complete"):
+            self.plain_status.configure(text="Transfer finished. Verify the game on your phone before deleting anything.")
+        else:
+            self.plain_status.configure(text="The transfer did not complete. See Advanced for details.")
+        lines = [
+            f"route: {report.get('route', '')}",
+            f"target: {report.get('target', '')}",
+            f"game_root: {report.get('game_root', '')}",
+            f"verification_achieved: {report.get('verification_achieved', '')}",
+        ]
+        self.details.set_text("\n".join(lines))
+
+    def show_error(self, exc: BaseException) -> None:
+        from .. import messages
+
+        entry = messages.lookup(exc)
+        self.plain_status.configure(text=f"{entry.title}: {entry.happened} {entry.next_action}")
+        self.details.set_text(messages.format_details(exc))
+
+    def refresh(self) -> None:
+        result = self.state.last_build_result or {}
+        blockers = result.get("deployment_blockers") or []
+        self.baseline_ack_check.pack_forget()
+        if not blockers:
+            self.baseline_ack_var.set(False)
+        elif not model_mod.baseline_deployment_blockers(blockers):
+            self.baseline_ack_var.set(False)
+            self.plain_status.configure(
+                text="This build has problems that cannot be sent to a phone until fixed. "
+                "Go back to Build and see Advanced there for details."
+            )
+        else:
+            lines = [f"{item.get('code')}: {item.get('detail')}" for item in blockers]
+            self.baseline_ack_check.configure(
+                text=(
+                    "I acknowledge these known, device-untestable limitations before sending "
+                    "to a phone:\n" + "\n".join(lines)
+                )
+            )
+            self.baseline_ack_var.set(self.state.baseline_limitations_acknowledged())
+            self.baseline_ack_check.pack(anchor="w", fill="x")
+        errors = self.state.validation_errors(model_mod.STEP_DEVICE)
+        self.transfer_error.configure(text="; ".join(errors))
+        self.transfer_button.configure(state="normal" if not errors else "disabled")
 
 
 STEP_VIEW_CLASSES: dict[str, type[BaseStepView]] = {

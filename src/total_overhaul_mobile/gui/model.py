@@ -40,6 +40,40 @@ STEPS: tuple[str, ...] = (
     STEP_DONE,
 )
 
+PHASE_SETUP = "setup"
+PHASE_BUILD = "build"
+PHASE_TRANSFER = "transfer"
+
+PHASES: tuple[str, ...] = (PHASE_SETUP, PHASE_BUILD, PHASE_TRANSFER)
+
+PHASE_LABELS: dict[str, str] = {
+    PHASE_SETUP: "1. Setup",
+    PHASE_BUILD: "2. Build",
+    PHASE_TRANSFER: "3. Transfer & Finish",
+}
+
+STEP_PHASE: dict[str, str] = {
+    STEP_WORKSPACE: PHASE_SETUP,
+    STEP_SOURCES: PHASE_SETUP,
+    STEP_INPUTS: PHASE_SETUP,
+    STEP_OUTPUT: PHASE_SETUP,
+    STEP_WORKFLOW: PHASE_SETUP,
+    STEP_REVIEW: PHASE_SETUP,
+    STEP_BUILD: PHASE_BUILD,
+    STEP_RESULT: PHASE_BUILD,
+    STEP_DEVICE: PHASE_TRANSFER,
+    STEP_TRANSFER: PHASE_TRANSFER,
+    STEP_DONE: PHASE_TRANSFER,
+}
+
+
+def phase_steps(phase: str) -> tuple[str, ...]:
+    return tuple(step for step in STEPS if STEP_PHASE[step] == phase)
+
+
+def phase_of(step: str) -> str:
+    return STEP_PHASE[step]
+
 WORKFLOW_BUILD_ONLY = "build_only"
 WORKFLOW_MANUAL = "manual"
 WORKFLOW_USB = "usb"
