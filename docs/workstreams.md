@@ -19,3 +19,7 @@ Gate: integrator records measured budget, supported target formats and schema ac
 Phase 2: textures, mobile-config, packaging in parallel. Media only if histogram warrants. Acceptance: texture semantic/format and decode tests, config order/path equivalence and target whitelist, package hash/resume/space tests with mock ADB; media decode/timing tests if enabled. Independent review for mobile-config and packaging. No deployment before release gates.
 ## Alpha release phase
 Read [release-alpha.md](release-alpha.md). Integrator owns shared contracts and orchestration; separate ownership for transfer backend, build pipeline, and user-facing documentation. Review requirements before implementation. No real deployment in worker tests.
+
+## Review handoff
+
+Follow the mandatory review and test budget in AGENTS.md. Pass the reviewed commit, worker evidence, and exact blocker or acceptance criteria at every handoff. Reuse evidence and stop at a reproduced blocker; only the integrator runs the final full regression.
