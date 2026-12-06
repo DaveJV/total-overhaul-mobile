@@ -1,0 +1,26 @@
+Third-party notices
+===================
+
+This portable package contains the Total Overhaul Mobile application code plus
+the following third-party components. The full license text for each component
+is included in this notices folder.
+
+Python 3.13.x (python.org Windows x64 build)
+  License: Python Software Foundation License Agreement and historical notices.
+  Text: Python-LICENSE.txt
+  The exact patch version is recorded in build-record.json next to the package.
+
+Tcl/Tk 8.6 (bundled with the python.org Windows build)
+  License: Tcl/Tk license terms.
+  Text: Tcl-Tk-license.terms
+
+PyInstaller 6.22.3 bootloader
+  License: GNU General Public License version 2 or later, with the PyInstaller
+  bootloader exception that permits linking and distributing the compiled
+  bootloader with other programs.
+  Text: PyInstaller-COPYING.txt (the exception is in the same file).
+
+Nothing else is bundled. Morrowind, the Total Overhaul profile, OpenMW, texconv,
+and Android platform-tools are not included and are supplied by the user.
+
+Project code license: see LICENSE.txt in the package root.
