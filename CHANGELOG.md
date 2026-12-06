@@ -2,6 +2,15 @@
 
 Source-only history for Total Overhaul Mobile. No tag, package upload, or public release accompanies these entries.
 
+## 0.2.0-beta (planned, not implemented)
+
+### Documentation (draft)
+
+- Added [docs/user/gui.md](docs/user/gui.md), covering the planned Windows wizard steps, prerequisites, build-only and manual transfer, equal USB and wireless deployment, progress, cancel and resume, blockers, recovery, and static limitations.
+- Added a README beta section and this changelog entry. This is the beta GUI documentation draft; the final screen wording pass follows GUI integration and screenshot acceptance.
+
+Nothing in this entry claims a completed GUI, backend hooks, portable package, or release. The beta specification is [docs/release-beta.md](docs/release-beta.md); its integration gate has not run, and owner decision D5 (license) remains open.
+
 ## 0.1.0-alpha (package 0.1.0a1) - 2026-12-05
 
 Source baseline: `3338808dae97beb6013d84379da5e11d81d4f0f9`.
