@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import struct
+import threading
 from dataclasses import dataclass, field
 from typing import Iterable
 
@@ -157,18 +158,26 @@ def read_openmw_cfg(path: str) -> ConfigScan:
 
 
 def check_content_paths(
-    config: ConfigScan, search_roots: Iterable[str] | None = None
+    config: ConfigScan,
+    search_roots: Iterable[str] | None = None,
+    *,
+    cancel: "threading.Event | None" = None,
 ) -> ConfigScan:
     """Mark content and groundcover entries with no loose file.
 
     A missing loose file is not proof of a broken profile because archives are
     not inspected here, but for this list all content is loose. The caller
-    decides how to report it.
+    decides how to report it. ``cancel``, when set, stops the walk early and
+    returns the partial index gathered so far.
     """
     roots = list(search_roots if search_roots is not None else config.data_dirs)
     index: set[str] = set()
     for root in roots:
+        if cancel is not None and cancel.is_set():
+            break
         for dirpath, _dirnames, filenames in os.walk(root):
+            if cancel is not None and cancel.is_set():
+                break
             for name in filenames:
                 rel = os.path.relpath(os.path.join(dirpath, name), root)
                 index.add(rel.replace("\\", "/").lower())
@@ -184,11 +193,19 @@ def check_content_paths(
     return config
 
 
-def scan_lua(root: str) -> LuaScan:
-    """Collect API_REVISION requirements from Lua sources under ``root``."""
+def scan_lua(root: str, *, cancel: "threading.Event | None" = None) -> LuaScan:
+    """Collect API_REVISION requirements from Lua sources under ``root``.
+
+    ``cancel``, when set, stops the walk between files or between directories
+    and returns the scan gathered so far.
+    """
     scan = LuaScan()
     for dirpath, _dirnames, filenames in os.walk(root):
+        if cancel is not None and cancel.is_set():
+            break
         for name in filenames:
+            if cancel is not None and cancel.is_set():
+                break
             if not name.lower().endswith(".lua"):
                 continue
             path = os.path.join(dirpath, name)
@@ -230,12 +247,25 @@ def _dds_format(header: bytes) -> tuple[str, int, int]:
     return name, width, height
 
 
-def scan_dds(root: str, supported: Iterable[str]) -> DdsScan:
-    """Inventory DDS formats and decoded RGBA8 footprint under ``root``."""
+def scan_dds(
+    root: str,
+    supported: Iterable[str],
+    *,
+    cancel: "threading.Event | None" = None,
+) -> DdsScan:
+    """Inventory DDS formats and decoded RGBA8 footprint under ``root``.
+
+    ``cancel``, when set, stops the walk between files or between directories
+    and returns the scan gathered so far.
+    """
     supported_set = set(supported)
     scan = DdsScan()
     for dirpath, _dirnames, filenames in os.walk(root):
+        if cancel is not None and cancel.is_set():
+            break
         for name in filenames:
+            if cancel is not None and cancel.is_set():
+                break
             if not name.lower().endswith(".dds"):
                 continue
             path = os.path.join(dirpath, name)
@@ -260,12 +290,20 @@ def scan_dds(root: str, supported: Iterable[str]) -> DdsScan:
     return scan
 
 
-def scan_media(root: str) -> MediaScan:
-    """Count audio and video extensions under ``root``."""
+def scan_media(root: str, *, cancel: "threading.Event | None" = None) -> MediaScan:
+    """Count audio and video extensions under ``root``.
+
+    ``cancel``, when set, stops the walk between files or between directories
+    and returns the scan gathered so far.
+    """
     watched = set(AUDIO_EXTENSIONS) | set(VIDEO_EXTENSIONS)
     scan = MediaScan()
     for dirpath, _dirnames, filenames in os.walk(root):
+        if cancel is not None and cancel.is_set():
+            break
         for name in filenames:
+            if cancel is not None and cancel.is_set():
+                break
             extension = os.path.splitext(name)[1].lower().lstrip(".")
             if extension in watched:
                 scan.counts[extension] = scan.counts.get(extension, 0) + 1
