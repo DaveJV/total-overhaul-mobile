@@ -3,8 +3,11 @@
 No parallel config contract: every override key here is one
 ``pipeline.config`` already defines, and ``load_config`` runs the same
 validation and precedence rules the CLI uses (docs/contract.md). This module
-only maps GUI fields to those dotted keys; it never writes a TOML file or
-bypasses a check.
+only maps GUI fields to those dotted keys and never bypasses a check;
+``write_workspace_config`` writes exactly that same mapping to
+``<workspace>/config.toml`` through ``gui.workspace.write_toml`` (A4, AC7),
+the one GUI-session side effect that makes it reproducible with
+``tom.exe build --config``.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ from typing import Any
 
 from ..pipeline.config import ResolvedConfig, load_config
 from . import model as model_mod
+from . import workspace as workspace_mod
 
 
 def state_to_overrides(state: model_mod.WizardState) -> dict[str, Any]:
@@ -57,3 +61,19 @@ def clearance_output_path(state: model_mod.WizardState) -> Path:
     if state.workspace is None:
         raise ValueError("workspace is required before an audit can run")
     return state.workspace / "clearance.json"
+
+
+def workspace_config_path(state: model_mod.WizardState) -> Path:
+    if state.workspace is None:
+        raise ValueError("workspace is required before a config can be written")
+    return state.workspace / "config.toml"
+
+
+def write_workspace_config(state: model_mod.WizardState) -> Path:
+    """Writes the same dotted keys ``resolve_config`` resolves in memory to
+    ``<workspace>/config.toml`` (A4, AC7): the GUI session must stay
+    reproducible with ``tom.exe build --config`` and that file."""
+
+    path = workspace_config_path(state)
+    workspace_mod.write_toml(path, state_to_overrides(state))
+    return path

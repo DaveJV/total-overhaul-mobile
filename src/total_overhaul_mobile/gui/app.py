@@ -22,6 +22,7 @@ from ..packaging import devices as devices_mod
 from ..pipeline.build import run_build
 from ..pipeline.deploy import deploy_bundle
 from . import backend, model as model_mod, runner, style
+from . import workspace as workspace_mod
 from .views import BuildPhaseView, PhaseView, SetupPhaseView, TransferPhaseView
 from .widgets import ScrollableContainer
 
@@ -77,6 +78,7 @@ class App:
 
         self.phase_index = 0
         self._active_job: runner.Job | None = None
+        self._workspace_loaded_for: Any = None
 
         self.views: dict[str, PhaseView] = {
             model_mod.PHASE_SETUP: SetupPhaseView(
@@ -135,7 +137,47 @@ class App:
             )
 
     def on_state_changed(self) -> None:
+        self._maybe_load_workspace()
         self.render()
+
+    # -- workspace persistence (section 3 Step 0, 5.6) ------------------------------
+    def _workspace_state_path(self) -> Any:
+        if self.state.workspace is None:
+            return None
+        return self.state.workspace / "workspace.json"
+
+    def _maybe_load_workspace(self) -> None:
+        """Reads back a prior session's result for this exact workspace
+        folder, so steps 7/8 can show the same blocker list after a restart
+        without re-deriving it (section 5.6). Never starts a build; it only
+        makes the existing "resume" hint on Setup accurate across restarts."""
+
+        path = self._workspace_state_path()
+        if path is None or self._workspace_loaded_for == self.state.workspace:
+            return
+        self._workspace_loaded_for = self.state.workspace
+        if self.state.last_build_result is not None:
+            return  # this session already has a fresher result; keep it
+        loaded = workspace_mod.load(path)
+        if loaded is None:
+            return
+        if loaded.last_build_result is not None:
+            self.state.last_build_result = loaded.last_build_result
+        if loaded.last_deploy_report is not None:
+            self.state.last_deploy_report = loaded.last_deploy_report
+
+    def _save_workspace_state(self) -> None:
+        path = self._workspace_state_path()
+        if path is None:
+            return
+        workspace_mod.save(
+            path,
+            workspace_mod.WorkspaceState(
+                config_path=str(self.state.sources_config) if self.state.sources_config else None,
+                last_build_result=self.state.last_build_result,
+                last_deploy_report=self.state.last_deploy_report,
+            ),
+        )
 
     def go_to_phase(self, phase: str) -> None:
         if not self._phase_reachable(phase):
@@ -206,6 +248,7 @@ class App:
         build_view = self.views[model_mod.PHASE_BUILD]
         assert isinstance(build_view, BuildPhaseView)
         build_view.set_building(True)
+        backend.write_workspace_config(self.state)
         config = backend.resolve_config(self.state)
         self._start_job(
             run_build,
@@ -222,6 +265,7 @@ class App:
             build_view.show_error(error)
             return
         build_view.show_result(result.to_json())
+        self._save_workspace_state()
         self.render()
 
     # -- device discovery / transfer ------------------------------------------------------------
@@ -294,6 +338,7 @@ class App:
             transfer_view.show_error(error)
             return
         transfer_view.show_result(result.to_json())
+        self._save_workspace_state()
 
 
 def run_self_test() -> int:

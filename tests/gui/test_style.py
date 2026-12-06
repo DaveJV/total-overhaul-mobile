@@ -44,7 +44,9 @@ class ApplyThemeTests(unittest.TestCase):
             self.skipTest("no display available for a real Tk widget")
         try:
             theme = style.apply_theme(root)
-            self.assertIn(theme, {"clam", "vista"})
+            # Normal path: sv_ttk's dark theme (approved checkpoint). Windows
+            # high contrast forces the native "vista" theme instead.
+            self.assertIn(theme, {"sun-valley-dark", "vista"})
         finally:
             root.destroy()
 

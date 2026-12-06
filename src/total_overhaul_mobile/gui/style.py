@@ -14,11 +14,20 @@ from tkinter import ttk
 # tests/gui/test_style.py so a palette edit that drops below the documented
 # ratio fails a test instead of shipping unnoticed.
 #
-#   background  #1e1e1e  text #f2f2f2   -> text contrast  ~15.7:1 (>= 4.5:1)
-#   accent      #4da6ff  on background  -> focus contrast ~ 6.0:1 (>= 3:1)
-#   border      #8a8a8a  on background  -> border contrast ~ 5.2:1 (>= 3:1)
+#   background  #1c1c1c  text #f2f2f2   -> text contrast  ~16.0:1 (>= 4.5:1)
+#   accent      #4da6ff  on background  -> focus contrast ~ 6.1:1 (>= 3:1)
+#   border      #8a8a8a  on background  -> border contrast ~ 5.3:1 (>= 3:1)
+#
+# "background" must equal sv_ttk's own dark-theme "-bg" (sv_ttk/theme/dark.tcl)
+# exactly: every plain ttk.Frame/ttk.Label here keeps the default "TFrame"/
+# "TLabel" style, which only paints a flat rect in this color (clam's generic
+# Label.border/Frame.border elements, not an sv_ttk image) -- a one-unit
+# mismatch against sv_ttk's real background is invisible on any single
+# widget, but pack()'s own pady/padx gaps are filled with *this* color too,
+# so a mismatch shows up as a faint rectangle wherever a widget has outer
+# padding against the window (e.g. below every page title).
 PALETTE = {
-    "background": "#1e1e1e",
+    "background": "#1c1c1c",
     "surface": "#262626",
     "surface_alt": "#2a2a2a",
     "selected": "#1d3350",
@@ -172,6 +181,10 @@ def configure_styles(root: tk.Misc) -> None:
     style.configure("SidebarHint.TLabel", background="#252525", foreground=palette["text_disabled"])
     style.configure("Section.TLabel", font=bold_font, foreground=palette["text"])
     style.configure("Card.TFrame", background=palette["surface"])
+    # Plain (borderless) frame sharing the card's background, for a row of
+    # controls nested *inside* a Card.TFrame -- using "Card.TFrame" again
+    # there would stack a second card border inside the first.
+    style.configure("CardRow.TFrame", background=palette["surface"])
     style.configure("CardHeading.TLabel", background=palette["surface"], foreground=palette["text"], font=bold_font)
     style.configure("CardText.TLabel", background=palette["surface"], foreground=palette["text"])
     style.configure("CardHint.TLabel", background=palette["surface"], foreground=palette["text_disabled"])

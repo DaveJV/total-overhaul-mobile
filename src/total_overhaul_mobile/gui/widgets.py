@@ -92,6 +92,8 @@ class ProgressPanel(ttk.Frame):
         "running": "StepLabel.TLabel",
         "resumed": "StepLabel.TLabel",
         "done": "Success.TLabel",
+        "failed": "Error.TLabel",
+        "cancelled": "Error.TLabel",
     }
 
     def __init__(
@@ -212,17 +214,21 @@ class ScrollableContainer(ttk.Frame):
         elif not self.scrollbar.winfo_manager():
             self.scrollbar.pack(side="right", fill="y", before=self.canvas)
 
-    def _fit_content(self) -> None:
-        height = max(self.canvas.winfo_height(), self.body.winfo_reqheight())
-        self.canvas.itemconfigure(self._window, height=height)
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-
     def _on_body_configure(self, _event: object) -> None:
-        self._fit_content()
+        # ``body`` is never height-pinned (see __init__), so its own natural
+        # size -- and therefore this event -- updates every time a caller
+        # packs or unpacks something inside it, not only on a window resize.
+        # Forcing body's height here (an earlier version did, to stretch
+        # short content to fill the viewport) made body's mapped size never
+        # change on its own, so this event stopped firing for *later*
+        # content changes -- e.g. "Find automatically" adding a candidate
+        # row -- silently leaving the scrollregion stale and squeezing
+        # whatever was packed last below the clipped-off bottom edge.
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
 
     def _on_canvas_configure(self, event: tk.Event) -> None:
         self.canvas.itemconfigure(self._window, width=event.width)
-        self._fit_content()
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
 
     def _on_wheel(self, event: tk.Event) -> None:
         self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
@@ -268,6 +274,76 @@ class DetailsPane(ttk.Frame):
         value = self.text.get("1.0", "end-1c")
         self.clipboard_clear()
         self.clipboard_append(value)
+
+
+class AcknowledgmentCheck(ttk.Frame):
+    """A checkbox paired with its own separately wrapped label.
+
+    A plain ``ttk.Checkbutton(text=a_long_multi_line_string)`` renders that
+    whole block as the button's own label, and clam-derived themes vertically
+    *center* the indicator against the full height of that label -- so for a
+    several-line acknowledgment (section 3.1's baseline-limitations text) the
+    checkbox ends up floating in the middle of the paragraph instead of
+    beside its first line, and with no ``wraplength`` the text runs off the
+    window edge instead of wrapping. This keeps the indicator pinned to the
+    top-left of a normally wrapped, independently styled label; clicking the
+    label (not just the small indicator) also toggles it.
+    """
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        variable: tk.BooleanVar,
+        *,
+        command: Callable[[], None] | None = None,
+        wraplength: int = 560,
+    ) -> None:
+        super().__init__(parent)
+        self.checkbutton = ttk.Checkbutton(self, variable=variable, command=command)
+        self.checkbutton.grid(row=0, column=0, sticky="nw", padx=(0, 8), pady=(2, 0))
+        self.label = ttk.Label(self, text="", wraplength=wraplength, justify="left")
+        self.label.grid(row=0, column=1, sticky="w")
+        self.columnconfigure(1, weight=1)
+        self.label.bind("<Button-1>", lambda _e: self.checkbutton.invoke())
+
+    def set_text(self, text: str) -> None:
+        self.label.configure(text=text)
+
+
+class RadioRow(ttk.Frame):
+    """A Radiobutton row with its own, separately wrapped label.
+
+    ``ttk.Radiobutton`` has no ``wraplength`` option on the installed Tk
+    build (confirmed by a ``TclError`` while reproducing this), so a long
+    device row -- a model name plus a refusal reason -- either runs off the
+    window edge or has to be silently truncated with a bare ellipsis,
+    hiding the fix the reason names. Pairing the indicator with its own
+    wrapped label keeps the whole reason visible and keeps the indicator at
+    the row's first line rather than vertically centered against it.
+    """
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        variable: tk.StringVar,
+        value: str,
+        text: str,
+        *,
+        state: str = "normal",
+        command: Callable[[], None] | None = None,
+        wraplength: int = 640,
+    ) -> None:
+        super().__init__(parent)
+        self.radio = ttk.Radiobutton(self, variable=variable, value=value, state=state, command=command)
+        self.radio.grid(row=0, column=0, sticky="nw", padx=(0, 8), pady=(1, 0))
+        label_style = "Disabled.TLabel" if state == "disabled" else "TLabel"
+        self.label = ttk.Label(
+            self, text=text, style=label_style, wraplength=wraplength, justify="left"
+        )
+        self.label.grid(row=0, column=1, sticky="w")
+        self.columnconfigure(1, weight=1)
+        if state != "disabled":
+            self.label.bind("<Button-1>", lambda _e: self.radio.invoke())
 
 
 class OptionCard(tk.Frame):

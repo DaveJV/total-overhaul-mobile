@@ -2,23 +2,37 @@
 
 Views read and write a shared ``model.WizardState`` and are built from the
 shared widgets in ``gui.widgets``. Each view's job is state + validation +
-display, matching the table in section 3 and the detail in 3.1; polished
-layout passes happen once real screenshots are available at integration
-(section 9 AC10), which this worktree cannot produce (no real Windows
-display/scaling/high-contrast hardware here).
+display, matching the table in section 3 and the detail in 3.1. The three
+top-level ``PhaseView`` subclasses near the bottom of this file (Setup/
+Build/Transfer) are the real, visually polished wizard; the per-step views
+above them stay byte-for-byte reachable underneath each phase's "Advanced"
+expander so every value and raw diagnostic is still there. The integration
+gate (section 9 AC10) still owns the real-hardware evidence (real 150%
+Windows scaling, high contrast) this worktree's screenshots cannot produce.
 """
 
 from __future__ import annotations
 
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
 from typing import Callable
 
+from .. import backend as backend_mod
 from .. import discovery as discovery_mod
 from .. import model as model_mod
 from .. import validate
-from ..widgets import CollapsiblePane, DetailsPane, OptionCard, PathPicker, ProgressPanel, StepHeader
+from ..widgets import (
+    AcknowledgmentCheck,
+    CollapsiblePane,
+    DetailsPane,
+    OptionCard,
+    PathPicker,
+    ProgressPanel,
+    RadioRow,
+    StepHeader,
+)
 
 WizardState = model_mod.WizardState
 
@@ -32,6 +46,16 @@ def _join_messages(errors: list[str]) -> str:
     if len(errors) == 1:
         return errors[0]
     return "\n".join(f"• {message}" for message in errors)
+
+
+def _elide_middle(text: str, limit: int = 56) -> str:
+    """Section 3.1: a long path elides in the middle rather than wrapping
+    the raw value across several lines in the default flow."""
+
+    if len(text) <= limit:
+        return text
+    half = (limit - 1) // 2
+    return f"{text[:half]}...{text[-half:]}"
 
 
 def _format_bytes(num_bytes: int) -> str:
@@ -343,6 +367,10 @@ class ReviewView(BaseStepView):
             f"layout.target_root: {self.state.output_target_root}",
             f"workflow: {self.state.workflow}",
         ]
+        if self.state.workspace is not None:
+            config_path = backend_mod.workspace_config_path(self.state)
+            lines.append(f"generated TOML (written when Build starts): {config_path}")
+            lines.append(f'equivalent CLI: tom.exe build --config "{config_path}"')
         self.details.set_text("\n".join(lines))
 
 
@@ -687,7 +715,7 @@ class SetupPhaseView(PhaseView):
         ttk.Label(game, text="Game and mods", style="CardHeading.TLabel").pack(anchor="w")
         ttk.Label(game, text="Find the installed OpenMW profile and Total Overhaul.",
                   style="CardHint.TLabel", wraplength=450, justify="left").pack(anchor="w", pady=(2, 8))
-        game_actions = ttk.Frame(game, style="Card.TFrame")
+        game_actions = ttk.Frame(game, style="CardRow.TFrame")
         game_actions.pack(fill="x")
         self.find_automatically_button = ttk.Button(
             game_actions, text="Find automatically", command=self._find_automatically,
@@ -706,7 +734,7 @@ class SetupPhaseView(PhaseView):
                   style="CardHint.TLabel", wraplength=450, justify="left").pack(anchor="w", pady=(2, 8))
         self.workspace_label = ttk.Label(workspace, text="", style="CardText.TLabel", wraplength=450, justify="left")
         self.workspace_label.pack(anchor="w")
-        ws_row = ttk.Frame(workspace, style="Card.TFrame")
+        ws_row = ttk.Frame(workspace, style="CardRow.TFrame")
         ws_row.pack(fill="x", pady=(8, 0))
         self.use_suggested_workspace_button = ttk.Button(
             ws_row, text="Use recommended location", command=self._use_suggested_workspace
@@ -718,6 +746,10 @@ class SetupPhaseView(PhaseView):
         self.browse_workspace_button.pack(side="left", padx=(8, 0))
         self.locate_error = ttk.Label(self.locate_frame, text="", style="Hint.TLabel", wraplength=450, justify="left")
         self.locate_error.pack(anchor="w", pady=(8, 0))
+        self.resume_hint = ttk.Label(
+            self.locate_frame, text="", style="Hint.TLabel", wraplength=450, justify="left"
+        )
+        self.resume_hint.pack(anchor="w", pady=(4, 0))
 
     def _browse_profile(self) -> None:
         from tkinter import filedialog
@@ -759,15 +791,21 @@ class SetupPhaseView(PhaseView):
         for candidate in candidates:
             row = ttk.Frame(self.candidates_frame)
             row.pack(fill="x", pady=3)
-            ttk.Label(row, text=candidate.evidence, wraplength=420, justify="left").pack(
-                side="left", fill="x", expand=True
-            )
+            # The button is packed *before* the label: pack() allocates cavity
+            # space in packing order regardless of "side", so packing the
+            # wrapping, expanding label first let it claim space the fixed
+            # -width button then had to shrink into below its own requested
+            # width (confirmed at the 760px minimum window: the button
+            # rendered as the single clipped word "This").
             ttk.Button(
                 row,
                 text="This looks right",
                 style="Primary.TButton",
                 command=lambda c=candidate: self._confirm_morrowind(c),
             ).pack(side="right")
+            ttk.Label(row, text=_elide_middle(candidate.evidence, 90), wraplength=420, justify="left").pack(
+                side="left", fill="x", expand=True
+            )
 
     def _confirm_morrowind(self, candidate: discovery_mod.Candidate) -> None:
         cfg = candidate.path / "openmw.cfg"
@@ -799,15 +837,15 @@ class SetupPhaseView(PhaseView):
         for candidate in matches:
             row = ttk.Frame(self.candidates_frame)
             row.pack(fill="x", pady=3)
-            ttk.Label(row, text=candidate.evidence, wraplength=420, justify="left").pack(
-                side="left", fill="x", expand=True
-            )
             ttk.Button(
                 row,
                 text="This looks right",
                 style="Primary.TButton",
                 command=lambda c=candidate: self._confirm_total_overhaul(c),
             ).pack(side="right")
+            ttk.Label(row, text=_elide_middle(candidate.evidence, 90), wraplength=420, justify="left").pack(
+                side="left", fill="x", expand=True
+            )
 
     def _confirm_total_overhaul(self, candidate: discovery_mod.Candidate) -> None:
         self.state.sources_mod_root = candidate.path
@@ -815,11 +853,14 @@ class SetupPhaseView(PhaseView):
         self.on_change()
 
     def _refresh_locate(self) -> None:
-        self.workspace_label.configure(text=str(self.state.workspace or "No location selected"))
+        workspace_text = str(self.state.workspace) if self.state.workspace else "No location selected"
+        self.workspace_label.configure(text=_elide_middle(workspace_text))
+        config_text = str(self.state.sources_config) if self.state.sources_config else "Not selected"
+        mod_text = str(self.state.sources_mod_root) if self.state.sources_mod_root else "Not selected"
         self.sources_label.configure(
             text=(
-                f"OpenMW profile: {self.state.sources_config or 'Not selected'}\n"
-                f"Total Overhaul: {self.state.sources_mod_root or 'Not selected'}"
+                f"OpenMW profile: {_elide_middle(config_text)}\n"
+                f"Total Overhaul: {_elide_middle(mod_text)}"
             )
         )
         errors: list[str] = []
@@ -836,6 +877,13 @@ class SetupPhaseView(PhaseView):
         else:
             errors.append("Find or browse for your OpenMW profile.")
         self.locate_error.configure(text=_join_messages(errors))
+        if self.state.last_build_result is not None:
+            self.resume_hint.configure(
+                text="A previous build already exists for this workspace. Nothing restarts "
+                "automatically -- go to Build and click Build again to resume where it left off."
+            )
+        else:
+            self.resume_hint.configure(text="")
 
     # -- workflow ------------------------------------------------------------
     _WORKFLOW_CARDS = (
@@ -1100,6 +1148,8 @@ class BuildPhaseView(PhaseView):
         super().__init__(parent, state, on_change)
         self._on_build = on_build
         self._on_cancel = on_cancel
+        self._build_started_at: float | None = None
+        self._elapsed_after_id: str | None = None
 
         StepHeader(
             self, "Build", "Create the optimized files for your phone.", level="page"
@@ -1110,6 +1160,11 @@ class BuildPhaseView(PhaseView):
 
         self.plain_status = ttk.Label(self, text="Ready to build.", wraplength=560, justify="left")
         self.plain_status.pack(anchor="w")
+
+        # A real progress indicator visible without opening Advanced: the
+        # full per-stage breakdown stays in Advanced, but *some* visible
+        # motion belongs in the default view while a build runs.
+        self.progress_bar = ttk.Progressbar(self, mode="indeterminate", style="Accent.Horizontal.TProgressbar")
 
         row = ttk.Frame(self)
         row.pack(fill="x", pady=6)
@@ -1138,6 +1193,25 @@ class BuildPhaseView(PhaseView):
                 style="TLabel", text="Building... this can take a while for a large profile."
             )
             self.result_label.configure(text="")
+            self.progress_bar.configure(mode="indeterminate")
+            self.progress_bar.pack(fill="x", pady=(0, 6), before=self.plain_status)
+            self.progress_bar.start(12)
+            self._build_started_at = time.monotonic()
+            self.progress.set_elapsed(0.0)
+            self._tick_elapsed()
+        else:
+            self.progress_bar.stop()
+            self.progress_bar.pack_forget()
+            self._build_started_at = None
+            if self._elapsed_after_id is not None:
+                self.after_cancel(self._elapsed_after_id)
+                self._elapsed_after_id = None
+
+    def _tick_elapsed(self) -> None:
+        if self._build_started_at is None:
+            return
+        self.progress.set_elapsed(time.monotonic() - self._build_started_at)
+        self._elapsed_after_id = self.after(500, self._tick_elapsed)
 
     def apply_event(self, event: dict) -> None:
         kind = event.get("event")
@@ -1146,10 +1220,17 @@ class BuildPhaseView(PhaseView):
             self.progress.set_stage_state(stage, "resumed" if event.get("resumed") else "running")
             label = STAGE_LABELS.get(stage, stage)
             self.plain_status.configure(text=f"Building... {label.lower()}.")
+            self.progress_bar.stop()
+            self.progress_bar.configure(mode="indeterminate")
+            self.progress_bar.start(12)
         elif kind == "stage_finished":
             self.progress.set_stage_state(stage, "done")
         elif kind == "items":
             self.progress.set_items(stage, event.get("done", 0), event.get("total", 0))
+            total = event.get("total", 0)
+            if total > 0:
+                self.progress_bar.stop()
+                self.progress_bar.configure(mode="determinate", maximum=total, value=event.get("done", 0))
 
     def show_result(self, result: dict) -> None:
         self.state.last_build_result = result
@@ -1192,6 +1273,13 @@ class BuildPhaseView(PhaseView):
             style="Error.TLabel", text=f"{entry.title}: {entry.happened} {entry.next_action}"
         )
         self.details.set_text(messages.format_details(exc))
+        # The failed/cancelled stage otherwise keeps showing "running"
+        # forever (section 5.1: a failing stage emits no stage_finished),
+        # which reads as a hung build rather than a stopped one.
+        stage = getattr(exc, "stage", None)
+        if stage:
+            state = "cancelled" if getattr(exc, "code", None) == "cancelled" else "failed"
+            self.progress.set_stage_state(stage, state)
 
     def refresh(self) -> None:
         pass
@@ -1232,12 +1320,20 @@ class TransferPhaseView(PhaseView):
         connect_row = ttk.Frame(self)
         connect_row.pack(fill="x", pady=4)
         self.connect_var = tk.StringVar(self, value="")
+        # pack() allocates cavity space in packing order, so the two fixed
+        # -width buttons are packed first (from the right edge) to guarantee
+        # their own requested width; at a narrow window, an Entry packed
+        # ahead of them would otherwise claim its request first and squeeze
+        # "Refresh devices" down below its own text's width (confirmed at
+        # the 760px minimum: it rendered as a single clipped letter).
+        ttk.Button(connect_row, text="Refresh devices", command=self._on_refresh_devices).pack(
+            side="right", padx=4
+        )
+        ttk.Button(connect_row, text="Connect", command=lambda: self._on_connect(self.connect_var.get())).pack(
+            side="right"
+        )
         ttk.Label(connect_row, text="Or connect wirelessly (host:port):").pack(side="left")
         ttk.Entry(connect_row, textvariable=self.connect_var).pack(side="left", fill="x", expand=True, padx=4)
-        ttk.Button(connect_row, text="Connect", command=lambda: self._on_connect(self.connect_var.get())).pack(
-            side="left"
-        )
-        ttk.Button(connect_row, text="Refresh devices", command=self._on_refresh_devices).pack(side="left", padx=4)
 
         self.confirm_var = tk.BooleanVar(self, value=False)
         self.confirm_check = ttk.Checkbutton(
@@ -1246,8 +1342,8 @@ class TransferPhaseView(PhaseView):
         self.confirm_check.pack(anchor="w")
 
         self.baseline_ack_var = tk.BooleanVar(self, value=False)
-        self.baseline_ack_check = ttk.Checkbutton(
-            self, text="", variable=self.baseline_ack_var, command=self._baseline_ack_changed
+        self.baseline_ack_check = AcknowledgmentCheck(
+            self, self.baseline_ack_var, command=self._baseline_ack_changed
         )
 
         self.transfer_error = ttk.Label(
@@ -1298,13 +1394,11 @@ class TransferPhaseView(PhaseView):
             text = f"{row.model or row.adb_serial}  ({row.route})"
             if not selectable:
                 text += f"  -- not usable: {reason}"
-            if len(text) > 88:
-                text = text[:85] + "..."
-            ttk.Radiobutton(
+            RadioRow(
                 self.device_rows_frame,
-                text=text,
-                variable=self.device_var,
-                value=row.adb_serial,
+                self.device_var,
+                row.adb_serial,
+                text,
                 state="normal" if selectable else "disabled",
                 command=self._selected,
             ).grid(row=index, column=0, sticky="w", pady=2)
@@ -1414,14 +1508,12 @@ class TransferPhaseView(PhaseView):
             )
         else:
             lines = [f"{item.get('code')}: {item.get('detail')}" for item in blockers]
-            self.baseline_ack_check.configure(
-                text=(
-                    "I acknowledge these known, device-untestable limitations before sending "
-                    "to a phone:\n" + "\n".join(lines)
-                )
+            self.baseline_ack_check.set_text(
+                "I acknowledge these known, device-untestable limitations before sending "
+                "to a phone:\n" + "\n".join(lines)
             )
             self.baseline_ack_var.set(self.state.baseline_limitations_acknowledged())
-            self.baseline_ack_check.pack(anchor="w", fill="x")
+            self.baseline_ack_check.pack(anchor="w", fill="x", pady=(4, 0))
         errors = self.state.validation_errors(model_mod.STEP_DEVICE)
         self.transfer_error.configure(text=_join_messages(errors))
         self.transfer_button.configure(state="normal" if not errors else "disabled")
