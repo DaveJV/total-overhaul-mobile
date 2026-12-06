@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from total_overhaul_mobile.inventory.analyze import analyze, write_outputs as write_inventory_outputs
 from total_overhaul_mobile.mobile_config.generate import (
@@ -49,7 +51,7 @@ from .atlas import (
 )
 from .config import ResolvedConfig
 from .manifest import write_manual_bundle
-from .stages import StageContext, StageEngine
+from .stages import StageContext, StageEngine, code_digest, python_sources
 from .util import (
     atomic_write_json,
     atomic_write_text,
@@ -74,11 +76,21 @@ STAGES = (
 
 
 class BuildError(RuntimeError):
-    def __init__(self, code: str, detail: str, samples: Iterable[str] = ()) -> None:
+    def __init__(
+        self,
+        code: str,
+        detail: str,
+        samples: Iterable[str] = (),
+        *,
+        stage: str | None = None,
+    ) -> None:
         super().__init__(f"{code}: {detail}")
         self.code = code
         self.detail = detail
         self.samples = list(samples)
+        # Name of the running stage on failure or cancellation; ``None`` when
+        # the error predates any stage (configuration and output checks).
+        self.stage = stage
 
 
 @dataclass
@@ -93,6 +105,9 @@ class BuildResult:
     bytes: int = 0
     warnings: list[str] = field(default_factory=list)
     limitations: list[str] = field(default_factory=list)
+    # Deployment-only blockers carried by the assembly summary.  They never
+    # stop a local build; the GUI uses them to hide the device steps.
+    deployment_blockers: list[dict[str, Any]] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -107,6 +122,7 @@ class BuildResult:
             "bytes": self.bytes,
             "warnings": self.warnings,
             "limitations": self.limitations,
+            "deployment_blockers": self.deployment_blockers,
             "transfer_performed": False,
             "runtime_verified": False,
         }
@@ -226,6 +242,47 @@ def _stage_error(ctx: StageContext, error: Exception) -> None:
         ctx.fail(str(error))
     except Exception:
         pass
+
+
+def _count_lines(path: Path) -> int:
+    total = 0
+    with path.open("r", encoding="utf-8") as stream:
+        for line in stream:
+            if line.strip():
+                total += 1
+    return total
+
+
+def _item_emitter(
+    progress: Callable[[dict[str, Any]], None] | None,
+    stage: str,
+    total: int,
+) -> Callable[[int], None]:
+    """Coalesce per-file progress to roughly 20 events per second."""
+
+    last = 0.0
+
+    def report(done: int) -> None:
+        nonlocal last
+        now = time.monotonic()
+        if done < total and now - last < 0.05:
+            return
+        last = now
+        if progress is None:
+            return
+        try:
+            progress(
+                {
+                    "event": "items",
+                    "stage": stage,
+                    "done": int(done),
+                    "total": int(total),
+                }
+            )
+        except Exception:
+            pass
+
+    return report
 
 
 def _run_inventory(
@@ -472,6 +529,9 @@ def _run_textures(
     atlas_ctx: StageContext,
     atlas_result: dict[str, Any],
     resume: bool,
+    *,
+    progress: Callable[[dict[str, Any]], None] | None = None,
+    cancel: threading.Event | None = None,
 ) -> tuple[dict[str, Any], StageContext]:
     layout_path = _require_file(
         mobile_ctx.output("config-plan.json"),
@@ -509,6 +569,7 @@ def _run_textures(
     )
     if not ctx.resumed:
         try:
+            texture_total = _count_lines(texture_ctx.output("texture-plan.jsonl"))
             worker = BatchWorker(
                 inventory_ctx.output("manifest.jsonl"),
                 LayerLayout.from_plan(layout_path),
@@ -524,6 +585,8 @@ def _run_textures(
                 min_free_bytes=int(
                     float(config.get("build.local_reserve_gib")) * GIB
                 ),
+                progress=_item_emitter(progress, "textures", texture_total),
+                cancel=cancel,
             )
             summary = worker.run()
             errors = int(summary.get("errors", {}).get("count", 0) or 0)
@@ -547,6 +610,10 @@ def _run_textures(
             )
         except Exception as exc:
             _stage_error(ctx, exc)
+            if cancel is not None and cancel.is_set():
+                raise BuildError(
+                    "cancelled", "build cancelled", stage="textures"
+                ) from exc
             if isinstance(exc, BuildError):
                 raise
             raise BuildError("texture_staging_failed", str(exc)) from exc
@@ -626,6 +693,9 @@ def _run_assemble(
     textures_ctx: StageContext,
     fail_after: int | None,
     resume: bool,
+    *,
+    progress: Callable[[dict[str, Any]], None] | None = None,
+    cancel: threading.Event | None = None,
 ) -> tuple[dict[str, Any], StageContext]:
     profile = _load_profile(inventory_ctx.output("summary.json"))
     order = {
@@ -730,6 +800,8 @@ def _run_assemble(
                 results_dir=ctx.directory,
                 apply=True,
                 fail_after=fail_after,
+                progress=_item_emitter(progress, "assemble", len(assembly.files)),
+                cancel=cancel,
             )
             _verify_assembly_payload(ctx.output("payload"), assembly.files)
             ctx.complete(
@@ -749,6 +821,10 @@ def _run_assemble(
             )
         except Exception as exc:
             _stage_error(ctx, exc)
+            if cancel is not None and cancel.is_set():
+                raise BuildError(
+                    "cancelled", "build cancelled", stage="assemble"
+                ) from exc
             if isinstance(exc, BuildError):
                 raise
             if isinstance(exc, AssemblyRefused):
@@ -830,11 +906,34 @@ def run_build(
     resume: bool = True,
     fail_after: int | None = None,
     src_root: str | Path | None = None,
+    progress: Callable[[dict[str, Any]], None] | None = None,
+    cancel: threading.Event | None = None,
 ) -> BuildResult:
     if through is not None and through not in STAGES:
         raise BuildError(
             "unknown_stage", f"unknown stage {through!r}; choose one of {STAGES}"
         )
+    # One namespace owns every module the pipeline calls.  Hashing this root
+    # covers inventory, textures, mobile-config, packaging and the pipeline
+    # itself, so a code change invalidates downstream stages.  In a frozen
+    # layout the same directory name carries the shipped ``.py`` data files.
+    package_root = (
+        Path(src_root)
+        if src_root is not None
+        else Path(__file__).resolve().parents[1]
+    )
+    if not python_sources(package_root):
+        raise BuildError(
+            "code_digest_unavailable",
+            (
+                f"no Python sources were found under {package_root}; a frozen "
+                "build must ship the package sources as data, and the build "
+                "refuses a constant empty code digest"
+            ),
+            [str(package_root)],
+        )
+    digest = code_digest(package_root)
+
     out_root = Path(str(config.require("output.staging"))).expanduser().resolve()
     repo = find_git_root(out_root)
     if repo is not None and repo in out_root.parents:
@@ -848,15 +947,49 @@ def run_build(
     except OSError as exc:
         raise BuildError("output_unwritable", f"cannot use {out_root}: {exc}") from exc
 
-    roots: list[Path] = []
-    if src_root is not None:
-        roots.append(Path(src_root))
-    else:
-        # One namespace owns every module the pipeline calls.  Hashing this
-        # root covers inventory, textures, mobile-config, packaging and the
-        # pipeline itself, so a code change invalidates downstream stages.
-        roots.append(Path(__file__).resolve().parents[1])
-    engine = StageEngine(out_root, src_roots=roots, resume=resume)
+    stage_count = STAGES.index(through) + 1 if through is not None else len(STAGES)
+
+    def emit(event: dict[str, Any]) -> None:
+        if progress is None:
+            return
+        try:
+            progress(event)
+        except Exception:
+            pass
+
+    def cancelled() -> bool:
+        return cancel is not None and cancel.is_set()
+
+    def enter(stage: str) -> None:
+        if cancelled():
+            raise BuildError("cancelled", "build cancelled", stage=stage)
+
+    def tag(exc: BuildError, stage: str) -> None:
+        if exc.stage is None:
+            exc.stage = stage
+
+    def finish(stage: str, ctx: StageContext) -> None:
+        emit(
+            {
+                "event": "stage_finished",
+                "stage": stage,
+                "index": STAGES.index(stage),
+                "stage_count": stage_count,
+                "resumed": ctx.resumed,
+            }
+        )
+        if cancelled():
+            raise BuildError("cancelled", "build cancelled", stage=stage)
+
+    engine = StageEngine(
+        out_root,
+        src_roots=[package_root],
+        resume=resume,
+        progress=emit,
+        stage_order=STAGES,
+        stage_count=stage_count,
+        code_digest_override=digest,
+    )
     result = BuildResult(out_root=out_root)
     warnings: list[str] = []
     limitations: list[str] = []
@@ -874,77 +1007,127 @@ def run_build(
         result.limitations = list(dict.fromkeys(limitations))
         return result
 
-    inventory_summary, inventory_ctx = _run_inventory(engine, config)
+    enter("inventory")
+    try:
+        inventory_summary, inventory_ctx = _run_inventory(engine, config)
+        _verify_frozen_sources(inventory_ctx.output("source-stats.jsonl"))
+    except BuildError as exc:
+        tag(exc, "inventory")
+        raise
     record("inventory", inventory_ctx)
-    _verify_frozen_sources(inventory_ctx.output("source-stats.jsonl"))
+    finish("inventory", inventory_ctx)
     if through == "inventory":
         return snapshot()
 
-    _, mobile_ctx = _run_mobile_config(
-        engine, config, inventory_summary, inventory_ctx
-    )
+    enter("mobile-config")
+    try:
+        _, mobile_ctx = _run_mobile_config(
+            engine, config, inventory_summary, inventory_ctx
+        )
+    except BuildError as exc:
+        tag(exc, "mobile-config")
+        raise
     record("mobile-config", mobile_ctx)
     limitations.extend(mobile_ctx.record.get("limitations", []))
+    finish("mobile-config", mobile_ctx)
     if through == "mobile-config":
         return snapshot()
 
-    texture_rows, texture_ctx = _run_texture_plan(engine, config, inventory_ctx)
+    enter("texture-plan")
+    try:
+        texture_rows, texture_ctx = _run_texture_plan(engine, config, inventory_ctx)
+    except BuildError as exc:
+        tag(exc, "texture-plan")
+        raise
     record("texture-plan", texture_ctx)
     warnings.extend(texture_ctx.record.get("warnings", []))
+    finish("texture-plan", texture_ctx)
     if through == "texture-plan":
         return snapshot()
 
-    atlas_result, atlas_ctx = _run_atlas(engine, config, texture_rows, texture_ctx)
+    enter("atlas")
+    try:
+        atlas_result, atlas_ctx = _run_atlas(
+            engine, config, texture_rows, texture_ctx
+        )
+    except BuildError as exc:
+        tag(exc, "atlas")
+        raise
     record("atlas", atlas_ctx, {"status": atlas_result.get("status")})
     limitations.extend(atlas_result.get("limitations", []))
     warnings.extend(atlas_result.get("warnings", []))
+    finish("atlas", atlas_ctx)
     if through == "atlas":
         return snapshot()
 
     # The texture stage needs the config-plan path; pass it explicitly to avoid
     # coupling the pipeline to a private field in the inventory summary.
-    # (The function signature is stable for tests.)
-    _, textures_ctx = _run_textures(
-        engine,
-        config,
-        inventory_ctx,
-        mobile_ctx,
-        texture_ctx,
-        atlas_ctx,
-        atlas_result,
-        resume,
-    )
+    enter("textures")
+    try:
+        _, textures_ctx = _run_textures(
+            engine,
+            config,
+            inventory_ctx,
+            mobile_ctx,
+            texture_ctx,
+            atlas_ctx,
+            atlas_result,
+            resume,
+            progress=progress,
+            cancel=cancel,
+        )
+    except BuildError as exc:
+        tag(exc, "textures")
+        raise
     record("textures", textures_ctx)
+    finish("textures", textures_ctx)
     if through == "textures":
         return snapshot()
 
-    assembly_summary, assemble_ctx = _run_assemble(
-        engine,
-        config,
-        out_root,
-        inventory_ctx,
-        mobile_ctx,
-        texture_ctx,
-        textures_ctx,
-        fail_after,
-        resume,
-    )
+    enter("assemble")
+    try:
+        assembly_summary, assemble_ctx = _run_assemble(
+            engine,
+            config,
+            out_root,
+            inventory_ctx,
+            mobile_ctx,
+            texture_ctx,
+            textures_ctx,
+            fail_after,
+            resume,
+            progress=progress,
+            cancel=cancel,
+        )
+    except BuildError as exc:
+        tag(exc, "assemble")
+        raise
     record("assemble", assemble_ctx)
+    result.deployment_blockers = list(
+        assembly_summary.get("deployment_blockers") or []
+    )
     warnings.extend(assembly_summary.get("warnings", []))
+    finish("assemble", assemble_ctx)
     if through == "assemble":
         result.payload_root = assemble_ctx.output("payload")
         return snapshot()
 
-    manual, bundle_ctx = _run_bundle(
-        engine,
-        config,
-        inventory_ctx,
-        mobile_ctx,
-        assemble_ctx,
-        warnings,
-        limitations,
-    )
+    enter("bundle")
+    try:
+        manual, bundle_ctx = _run_bundle(
+            engine,
+            config,
+            inventory_ctx,
+            mobile_ctx,
+            assemble_ctx,
+            warnings,
+            limitations,
+        )
+    except BuildError as exc:
+        tag(exc, "bundle")
+        raise
     record("bundle", bundle_ctx)
+    finish("bundle", bundle_ctx)
     result.bundle_dir = bundle_ctx.directory
     result.payload_root = Path(str(manual["payload_root"]))
     result.final_manifest = Path(str(manual["final_manifest"]))

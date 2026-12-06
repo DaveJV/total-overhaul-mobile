@@ -521,6 +521,14 @@ def main(argv: list[str]) -> int:
     if command == "devices":
         log(entry)
         return do_devices(state)
+    if command == "connect":
+        log(entry)
+        address = rest[0] if rest else ""
+        if state.get("connect_fail"):
+            print(state.get("fail_message", f"failed to connect to {address}"), file=sys.stderr)
+            return 1
+        print(f"connected to {address}")
+        return 0
     failed = False
     if command == "shell" and rest:
         entry["script"] = rest[0]

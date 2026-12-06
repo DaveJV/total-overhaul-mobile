@@ -127,6 +127,7 @@ def _kill_tree(process: subprocess.Popen[bytes]) -> None:
                 stderr=subprocess.DEVNULL,
                 check=False,
                 timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if process.poll() is not None:
                 return
@@ -216,7 +217,7 @@ class AdbRunner:
     def check(self, args: Sequence[str]) -> None:
         argv = self.adb_command + self.route_args + tuple(args)
         if not self.route_args:
-            allowed = {"devices", "version", "start-server", "kill-server"}
+            allowed = {"devices", "version", "start-server", "kill-server", "connect"}
             if not args or args[0] not in allowed:
                 raise AdbError(
                     "an explicit route is required; discover and select a device first"
@@ -259,7 +260,12 @@ class AdbRunner:
         limit = self.output_limit if max_output_bytes is None else int(max_output_bytes)
         popen_kwargs: dict[str, object] = {}
         if os.name == "nt":
-            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            # A windowed executable must not flash a console for adb.  Keep the
+            # process-group flag so a timeout can still kill the whole tree.
+            popen_kwargs["creationflags"] = (
+                subprocess.CREATE_NEW_PROCESS_GROUP
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
         else:
             popen_kwargs["start_new_session"] = True
         try:

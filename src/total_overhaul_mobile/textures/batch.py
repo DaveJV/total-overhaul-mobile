@@ -30,10 +30,11 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from .headers import DdsError, read_texture_meta
 from .semantics import (
@@ -395,6 +396,8 @@ class BatchWorker:
         verify_resume_hashes: bool = True,
         min_free_bytes: int = DEFAULT_MIN_FREE_BYTES,
         progress_every: int = 2000,
+        progress: Callable[[int], None] | None = None,
+        cancel: threading.Event | None = None,
     ) -> None:
         if tier <= 0:
             raise ValueError("tier must be positive")
@@ -410,6 +413,8 @@ class BatchWorker:
         self.verify_resume_hashes = verify_resume_hashes
         self.min_free_bytes = min_free_bytes
         self.progress_every = max(1, progress_every)
+        self.progress = progress
+        self.cancel = cancel
         self.records_path = results_dir / "worker-manifest.jsonl"
         self.errors_path = results_dir / "worker-errors.jsonl"
         self.params = {
@@ -479,7 +484,11 @@ class BatchWorker:
             "a", encoding="utf-8", newline="\n"
         ) as error_stream:
             for row in _iter_texture_rows(self.manifest_path):
+                if self.cancel is not None and self.cancel.is_set():
+                    raise BatchError("texture staging cancelled")
                 counts["texture_rows"] += 1
+                if self.progress is not None:
+                    self.progress(counts["texture_rows"])
                 if row.get("container_id") is not None:
                     counts["archive_members_skipped"] += 1
                     continue

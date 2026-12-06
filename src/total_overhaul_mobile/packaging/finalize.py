@@ -18,10 +18,11 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from .hashing import CHUNK_SIZE, sha256_file
 from .model import PlanEntry, StagingPlan
@@ -761,6 +762,8 @@ def assemble_local(
     apply: bool,
     fail_after: int | None = None,
     max_path_length: int = 259,
+    progress: Callable[[int], None] | None = None,
+    cancel: threading.Event | None = None,
 ) -> dict[str, Any]:
     root = Path(payload_root).expanduser()
     results = Path(results_dir).expanduser()
@@ -823,7 +826,15 @@ def assemble_local(
     bytes_copied = 0
     bytes_linked = 0
     completed = 0
+    handled = 0
     for item in sorted(assembly.files, key=lambda entry: entry.target_relative):
+        if cancel is not None and cancel.is_set():
+            state["updated_at"] = _now()
+            _write_json_atomic(state_path, state)
+            raise AssemblyRefused("assembly cancelled")
+        handled += 1
+        if progress is not None:
+            progress(handled)
         destination = resolve_under(root, item.target_relative)
         record = state["entries"].get(item.target_relative)
         if record and record.get("completed") and destination.is_file():

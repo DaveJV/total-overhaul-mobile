@@ -27,6 +27,13 @@ STATE_UNAUTHORIZED = "unauthorized"
 STATE_OFFLINE = "offline"
 
 _WIRELESS_SERIAL = re.compile(r"^\[?[0-9A-Fa-f:.]+\]?:\d+$")
+_CONNECT_ADDRESS = re.compile(
+    r"^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?):([0-9]{1,5})$"
+)
+# Characters that would matter if the value were ever pasted into a shell.
+# Brackets are excluded because they delimit an IPv6 literal.
+_SHELL_METACHARACTERS = frozenset("&|;<>()$`\\\"'*?{}!#~%^")
+_CONNECT_OUTPUT_LIMIT = 16 * 1024
 _MDNS_CONNECT = "._adb-tls-connect._tcp"
 _MAX_ROW_BYTES = 16 * 1024
 _MAX_ROWS = 4096
@@ -131,6 +138,34 @@ def validate_route_serial(serial: str) -> str:
     return cleaned
 
 
+def validate_host_port(value: str) -> str:
+    """Require one explicit ``host:port`` for ``adb connect``.
+
+    No defaults, no whitespace, no control characters and no shell
+    metacharacters.  The value is validated, never stored or logged.
+    """
+
+    if not isinstance(value, str) or not value:
+        raise DeviceError("device_missing", "an explicit host:port is required")
+    if any(char.isspace() for char in value) or any(
+        ord(char) < 0x20 or ord(char) == 0x7F for char in value
+    ):
+        raise DeviceError(
+            "device_missing", f"{value!r} contains whitespace or a control character"
+        )
+    if any(char in _SHELL_METACHARACTERS for char in value):
+        raise DeviceError(
+            "device_missing", f"{value!r} contains a shell metacharacter"
+        )
+    match = _CONNECT_ADDRESS.match(value)
+    if match is None:
+        raise DeviceError("device_missing", f"{value!r} is not an explicit host:port")
+    port = int(match.group(1))
+    if not 1 <= port <= 65535:
+        raise DeviceError("device_missing", f"{value!r} has an invalid port")
+    return value
+
+
 def route_for(serial: str, fields: dict[str, str]) -> str:
     if "usb" in fields:
         return ROUTE_USB
@@ -186,6 +221,27 @@ def discover(runner: AdbRunner) -> list[DeviceRow]:
             f"adb devices failed: {completed.error_text() or completed.returncode}",
         )
     return parse_devices(completed.text())
+
+
+def connect(runner: AdbRunner, host_port: str) -> None:
+    """Run ``adb connect <host:port>`` through the bounded runner.
+
+    The caller refreshes discovery and selects nothing; this stores no route,
+    no pairing data and no secret.  An invalid address is a ``DeviceError`` and
+    an adb-level failure is an ``AdbError``.
+    """
+
+    address = validate_host_port(host_port)
+    completed = runner.run(
+        ["connect", address], timeout=30, max_output_bytes=_CONNECT_OUTPUT_LIMIT
+    )
+    if not completed.ok:
+        raise adb_failure(completed, f"adb connect {address}")
+    text = completed.text().strip()
+    lowered = text.lower()
+    # adb connect exits 0 even for some failures; the message is the signal.
+    if "failed" in lowered or "cannot" in lowered or "unable" in lowered:
+        raise AdbError(f"adb connect {address} failed: {text}")
 
 
 def select(rows: Iterable[DeviceRow], *, serial: str) -> DeviceRow:
