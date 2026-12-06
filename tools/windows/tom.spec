@@ -30,8 +30,8 @@ args = parser.parse_args()
 repo_root = Path(SPECPATH).resolve().parents[1]
 src_root = repo_root / "src"
 package_root = src_root / "total_overhaul_mobile"
-cli_entry = package_root / "cli.py"
-gui_entry = package_root / "gui" / "app.py"
+cli_entry = Path(SPECPATH) / "cli_entry.py"
+gui_entry = Path(SPECPATH) / "gui_entry.py"
 
 for required in (cli_entry, gui_entry):
     if not required.is_file():

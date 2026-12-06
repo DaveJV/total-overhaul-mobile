@@ -189,6 +189,12 @@ try {
         throw "smoke_failed: package layout"
     }
 
+    Write-Host "checking executable startup and GUI self-test"
+    & $PythonExe $Smoke --package $DistPath --source $RepoRoot --version $Version --timeout 30 --json
+    if ($LASTEXITCODE -ne 0) {
+        throw "smoke_failed: executable startup"
+    }
+
     Write-Host "writing zip"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     if (Test-Path $ZipPath) {
