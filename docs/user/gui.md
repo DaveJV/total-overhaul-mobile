@@ -192,11 +192,11 @@ The result shows:
 
 It also shows `BuildResult.deployment_blockers` verbatim, with code, detail, and samples, and states that the bundle is not deployable to a device until they are resolved.
 
-For the manual workflow, this step opens the generated manual-transfer instructions and launcher settings. Build-only ends here. When blockers are present, the wizard does not offer steps 8 to 10 for that result and offers a "return to inputs" action instead. This is a wizard display policy only; a direct `tom deploy` keeps the alpha behavior and its documented operator responsibility. Build-only and manual transfer are unaffected by a blocker display.
+For the manual workflow, this step opens the generated manual-transfer instructions and launcher settings. Build-only ends here. When blockers are present and are not all limitations the static audit always reports (see [Result, blockers and verification](#result-blockers-and-verification)), the wizard does not offer steps 8 to 10 for that result and offers a "return to inputs" action instead. This is a wizard display policy only; a direct `tom deploy` keeps the alpha behavior and its documented operator responsibility. Build-only and manual transfer are unaffected by a blocker display.
 
 ### Step 8. Device
 
-This step is reached only for USB or wireless, and only when the last build result has no deployment blockers.
+This step is reached only for USB or wireless, and only when the last build result has no deployment blockers, or has only the fixed set of static-audit limitations described below. In the latter case, the step shows every such limitation in full and requires an explicit, unchecked-by-default acknowledgment before Next is enabled, in addition to the device identity confirmation below. The acknowledgment is tied to this exact build and device; selecting a different device, or producing a new build, clears it.
 
 The wizard takes a user-supplied ADB path (platform-tools version 30.0.0 or newer), shows the parsed `adb version` result, and then shows transport instructions, the device list, and preflight.
 
@@ -297,7 +297,7 @@ Reopening a workspace reads `workspace.json` and the stage records. Resume rerun
 | Build stage failed | Read the error and Details. Fix the reported input or environment, then rerun. A failed stage has no complete record and is not reused. |
 | Clearance is stale | Re-run audit on the Inputs step. Next stays disabled until the current `source_config_sha256` matches. |
 | Clearance audit was cancelled | The previous clearance file is intact and no partial file is written. Re-run audit when ready. |
-| Result shows deployment blockers | The bundle is not deployable. Fix the profile and rerun the audit or build; the wizard does not offer device steps for that result. |
+| Result shows deployment blockers | If any entry is outside the fixed static-audit limitations, the bundle is not deployable in the wizard; fix the profile and rerun the audit or build. If every entry is one of those limitations, device steps are reachable after an explicit acknowledgment at step 8. |
 | Deploy cancelled | Treat it as stopped, not failed. Rerun the same deploy; the journal resumes from the same batch. |
 | Free space shrank since the last run | Preflight or the periodic check blocks before the next batch. Free space or choose a new scoped target. |
 | Pre-existing non-empty target or config directory without a marker | The deploy refuses to adopt it. Choose a new scoped target, or move the unrelated data yourself. |
@@ -328,7 +328,16 @@ A successful build does not mean the game runs. A successful transfer, including
 
 ### Blockers
 
-If the build result contains any `deployment_blockers` entry, the bundle is not deployable to a device. The Result step shows each entry verbatim, with code, detail, and samples, and offers "return to inputs". The wizard does not offer steps 8 to 10 for that result.
+If the build result contains any `deployment_blockers` entry, the bundle is not deployable to a device. The Result step shows each entry verbatim, with code, detail, and samples, and offers "return to inputs".
+
+Steps 8 to 10 stay unreachable for that result unless every entry is one of these fixed, typed static-audit limitations, which the static audit can never resolve on its own and which Total Overhaul's ordinary profiles routinely report:
+
+- `target_filesystem_unproven`: no device probe has run yet.
+- A capability reported `needs_device_test` (for example `device_runtime`, `textures`, `media`, `postprocessing`, `storage_launcher`, or `saves`): the static audit can only mark these as needing a runtime check, never prove them incompatible.
+- `source_profile_assumed`: the audit always derives against a fixed PC profile rather than a detected one.
+- `archive_members_not_scanned`: Total Overhaul's ordinary profiles use fallback archives, and their members are never scanned, so configuring one is not by itself proof of a broken profile. This only applies when no content or groundcover entry is also reported missing; a real missing-file finding stays a hard stop regardless of archives.
+
+A capability reported `blocked` (for example a save-format mismatch) is a different, stronger finding than `needs_device_test` and always stays a hard stop, as does any entry that does not match one of the shapes above. When only the fixed limitations above are present, step 8 requires an explicit acknowledgment of them, tied to the exact build and device, before continuing (see [Step 8. Device](#step-8-device)).
 
 This is a display policy, not new enforcement. The alpha backend and the direct `tom deploy` path keep their existing behavior and operator responsibility. Build-only and manual transfer remain available.
 
@@ -379,7 +388,7 @@ A clearance without `generator` or `source_config_sha256` is external, with unkn
 
 ### Deployment can be unavailable
 
-A build result with any `deployment_blockers` entry is not deployable in the wizard. The wizard shows the local bundle and returns you to inputs. It does not silently deploy around the blockers, and it does not reclassify them.
+A build result whose `deployment_blockers` include anything beyond the fixed, typed static-audit limitations (see [Result, blockers and verification](#result-blockers-and-verification)) is not deployable in the wizard. The wizard shows the local bundle and returns you to inputs. It does not silently deploy around the blockers, and it does not reclassify them. When only those fixed limitations are present, deployment is reachable only after you explicitly acknowledge them for the exact build and device.
 
 ### Runtime, devices and Windows editions
 
@@ -390,7 +399,7 @@ The beta gate does not claim:
 - Behavior on other Windows editions than the build host and the sandbox.
 - Runtime compatibility of any plugin.
 - Compatibility of archive members.
-- Any deployment while blockers are present.
+- Any deployment while a blocker outside the fixed static-audit limitations is present.
 - That a clearance is runtime verification.
 
 The existing alpha evidence and its gaps are unchanged: the reference payload transfer is only partially verified, the WSA loopback session used a synthetic fixture, and the reference runtime result is one user report on one device.

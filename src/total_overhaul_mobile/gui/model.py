@@ -7,6 +7,7 @@ and reused by both the real app and ``--self-test``.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -56,6 +57,75 @@ ATLAS_KEEP_ORIGINAL = "keep-original"
 
 ATLAS_POLICIES: tuple[str, ...] = (ATLAS_PINNED_REQUIRED, ATLAS_KEEP_ORIGINAL)
 
+# Section 3.1 deployment policy: a deployment_blockers entry is a *baseline*
+# (static-audit-inherent, never resolvable by any preflight check) limitation
+# only when it matches one of these exact, typed shapes. Anything else --
+# an unrecognized sample, an actual missing file, a blocked Lua/engine
+# capability, an unsafe target/device finding -- stays a hard stop.
+_BASELINE_UNKNOWN_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # Runtime not tested: any capability the static audit can only ever mark
+    # needs_device_test (device_runtime, textures, media, postprocessing,
+    # storage_launcher, ...), never a proof of incompatibility by itself.
+    re.compile(r"^[a-z_]+: needs_device_test - .+$"),
+    # Source engine assumed: the audit always derives against a fixed PC
+    # profile, never a detected one.
+    re.compile(r"^source_profile_assumed: .+$"),
+    # Unscanned fallback archives: presence alone is not a scan of their
+    # members, so it is not proof of a broken profile (see
+    # compatibility.audit.check_content_paths). Only informational when no
+    # content/groundcover entry was actually found missing (see
+    # _ARCHIVE_FAILURE_PATTERN below) -- that case stays a hard stop.
+    re.compile(r"^archive_members_not_scanned: \d+ configured archive\(s\)$"),
+)
+
+# A genuine "these entries have no loose file" finding: real evidence of a
+# missing plugin, not resolved just because fallback archives are configured.
+_ARCHIVE_FAILURE_PATTERN = re.compile(
+    r"^\d+ content and \d+ groundcover entries have no loose file\.$"
+)
+
+
+def _blocker_is_baseline(blocker: dict[str, Any], *, archive_failure_present: bool) -> bool:
+    code = blocker.get("code")
+    if code == "target_filesystem_unproven":
+        return True
+    if code != "compatibility_unresolved":
+        return False
+    samples = blocker.get("samples") or []
+    if not samples:
+        return False
+    for sample in samples:
+        text = str(sample)
+        if _ARCHIVE_FAILURE_PATTERN.match(text):
+            return False
+        if text.startswith("archive_members_not_scanned:") and archive_failure_present:
+            return False
+        if not any(pattern.match(text) for pattern in _BASELINE_UNKNOWN_PATTERNS):
+            return False
+    return True
+
+
+def baseline_deployment_blockers(blockers: list[dict[str, Any]]) -> bool:
+    """True when every blocker is a known, static-audit-inherent limitation.
+
+    Precise typed matching only: an unknown or unrecognized finding, an
+    actual missing file, a blocked Lua/engine capability, or any other
+    unresolved blocker makes this False, keeping device steps unreachable
+    exactly as section 3.1 required before this amendment.
+    """
+
+    if not blockers:
+        return True
+    archive_failure_present = any(
+        _ARCHIVE_FAILURE_PATTERN.match(str(sample))
+        for blocker in blockers
+        for sample in (blocker.get("samples") or [])
+    )
+    return all(
+        _blocker_is_baseline(blocker, archive_failure_present=archive_failure_present)
+        for blocker in blockers
+    )
+
 
 @dataclass
 class WizardState:
@@ -88,6 +158,12 @@ class WizardState:
     device_serial: str | None = None
     device_transport: str | None = None
     device_identity_confirmed: bool = False
+
+    # Acknowledgment of baseline (static-audit-inherent) deployment_blockers,
+    # required before step 8 when such blockers are present (section 3.1).
+    # Stored as the (build digest, device serial) it was given for, so it is
+    # never read as valid for a different build or a different device.
+    _baseline_ack_key: tuple[Any, Any] | None = field(default=None, repr=False)
 
     # Step 9: Transfer
     transfer_verification: str = "sizes"
@@ -157,6 +233,13 @@ class WizardState:
                 return ["Select a device."]
             if not self.device_identity_confirmed:
                 return ["Confirm the device identity before preflight."]
+            result = self.last_build_result or {}
+            blockers = result.get("deployment_blockers") or []
+            if blockers and not self.baseline_limitations_acknowledged():
+                return [
+                    "Acknowledge the static-audit limitations listed for this "
+                    "build before continuing (section 3.1)."
+                ]
             return []
 
         # Review, Build, Result, Transfer, Done are display/process steps;
@@ -168,13 +251,39 @@ class WizardState:
         return not self.validation_errors(step)
 
     def device_steps_reachable(self) -> bool:
-        """Section 3.1 deployment policy: no blockers, no device steps."""
+        """Section 3.1 deployment policy.
+
+        Device steps stay unreachable for any blocker outside the fixed,
+        typed set of static-audit-inherent limitations (baseline_deployment_
+        blockers), and even then only once that baseline has been explicitly
+        acknowledged for this exact build and device. Any other blocker --
+        an actual missing file, a blocked Lua/engine capability, an
+        unresolved target-filesystem finding, an unrecognized sample --
+        keeps this False exactly as before the amendment.
+        """
 
         if self.workflow not in (WORKFLOW_USB, WORKFLOW_WIRELESS):
             return False
         result = self.last_build_result or {}
         blockers = result.get("deployment_blockers") or []
-        return not blockers
+        if not blockers:
+            return True
+        if not baseline_deployment_blockers(blockers):
+            return False
+        return self.baseline_limitations_acknowledged()
+
+    def baseline_limitations_acknowledged(self) -> bool:
+        if self._baseline_ack_key is None:
+            return False
+        result = self.last_build_result or {}
+        return self._baseline_ack_key == (result.get("payload_digest"), self.device_serial)
+
+    def set_baseline_limitations_acknowledged(self, value: bool) -> None:
+        if value:
+            result = self.last_build_result or {}
+            self._baseline_ack_key = (result.get("payload_digest"), self.device_serial)
+        else:
+            self._baseline_ack_key = None
 
     def _source_roots(self) -> list[Path]:
         roots = []

@@ -379,7 +379,30 @@ class DeviceView(BaseStepView):
             command=self._confirm_changed,
         )
         self.confirm_check.pack(anchor="w")
+        self.baseline_ack_var = tk.BooleanVar(self, value=False)
+        self.baseline_ack_check = ttk.Checkbutton(
+            self, text="", variable=self.baseline_ack_var,
+            command=self._baseline_ack_changed,
+        )
         self._rows: list = []
+
+    def refresh(self) -> None:
+        result = self.state.last_build_result or {}
+        blockers = result.get("deployment_blockers") or []
+        self.baseline_ack_check.pack_forget()
+        if not blockers:
+            self.baseline_ack_var.set(False)
+            return
+        lines = [f"{item.get('code')}: {item.get('detail')}" for item in blockers]
+        self.baseline_ack_check.configure(
+            text=(
+                "I acknowledge these static-audit limitations, which no "
+                "preflight check can resolve, before deploying to a device:\n"
+                + "\n".join(lines)
+            )
+        )
+        self.baseline_ack_var.set(self.state.baseline_limitations_acknowledged())
+        self.baseline_ack_check.pack(anchor="w", fill="x")
 
     def set_rows(self, rows) -> None:
         for widget in self.rows_frame.winfo_children():
@@ -411,16 +434,24 @@ class DeviceView(BaseStepView):
                     self.var.set("")
                     self.state.device_serial = None
                     self.state.device_identity_confirmed = False
+                    self.state.set_baseline_limitations_acknowledged(False)
                     self.confirm_var.set(False)
+                    self.baseline_ack_var.set(False)
                     self.on_change()
                     return
         self.state.device_serial = serial
         self.state.device_identity_confirmed = False
+        self.state.set_baseline_limitations_acknowledged(False)
         self.confirm_var.set(False)
+        self.baseline_ack_var.set(False)
         self.on_change()
 
     def _confirm_changed(self) -> None:
         self.state.device_identity_confirmed = bool(self.confirm_var.get())
+        self.on_change()
+
+    def _baseline_ack_changed(self) -> None:
+        self.state.set_baseline_limitations_acknowledged(bool(self.baseline_ack_var.get()))
         self.on_change()
 
 
