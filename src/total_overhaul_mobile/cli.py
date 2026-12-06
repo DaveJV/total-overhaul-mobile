@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .compatibility.clearance import ClearanceError, generate_clearance
 from .pipeline.build import STAGES, BuildError, run_build
 from .pipeline.config import ConfigError, load_config
 from .pipeline.deploy import DeployError, deploy_bundle, plan_deploy
@@ -122,6 +123,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     deploy.add_argument("--json", action="store_true")
+
+    audit = sub.add_parser(
+        "audit",
+        help="produce a static compatibility clearance (basis: static, not runtime verification)",
+    )
+    audit.add_argument("--config", type=Path, help="TOML configuration file")
+    audit.add_argument("--out", required=True, type=Path, help="clearance output path")
+    audit.add_argument("--json", action="store_true")
 
     clean = sub.add_parser(
         "clean", help="list or remove non-current stage directories under the output root"
@@ -234,6 +243,49 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     else:
         print(f"error: {result['error']}", file=sys.stderr)
     return status
+
+
+def _cmd_audit(args: argparse.Namespace) -> int:
+    try:
+        config = load_config(args.config)
+        result = generate_clearance(config, args.out)
+    except (ConfigError, ClearanceError, OSError) as exc:
+        if args.json:
+            print(
+                json.dumps(
+                    {"status": "error", "error": str(exc), "code": getattr(exc, "code", None)},
+                    indent=2,
+                )
+            )
+        else:
+            print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "schema": "tom-audit-result-1",
+                    "path": str(result.path),
+                    "item_count": result.item_count,
+                    "verified_count": result.verified_count,
+                    "blocked_count": result.blocked_count,
+                    "unknown_count": result.unknown_count,
+                    "warning_count": result.warning_count,
+                    "sha256": result.sha256,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"clearance: {result.path}")
+        print("basis: static check, not runtime verification")
+        print(
+            f"items: {result.item_count} (verified {result.verified_count}, "
+            f"blocked {result.blocked_count})"
+        )
+        print(f"unknowns: {result.unknown_count}  warnings: {result.warning_count}")
+        print(f"sha256: {result.sha256}")
+    return 0
 
 
 def _deploy_progress(event: Any) -> None:
@@ -397,6 +449,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_build(args, through=args.stage)
     if args.command == "verify":
         return _cmd_verify(args)
+    if args.command == "audit":
+        return _cmd_audit(args)
     if args.command == "deploy":
         return _cmd_deploy(args)
     if args.command == "clean":
