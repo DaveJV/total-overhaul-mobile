@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from total_overhaul_mobile import __version__
-from total_overhaul_mobile.inventory.config import ConfigModel, load_profile
+from total_overhaul_mobile.inventory.config import ConfigError, ConfigModel, load_profile
 from total_overhaul_mobile.pipeline.config import ResolvedConfig
 from total_overhaul_mobile.pipeline.stages import code_digest
 from total_overhaul_mobile.pipeline.util import atomic_write_text, find_git_root, sha256_file, sha256_text
@@ -112,6 +112,10 @@ def resolve_source_model(config: ResolvedConfig) -> ConfigModel:
         return load_profile(config_dir, base_config=base_config)
     except FileNotFoundError as exc:
         raise ClearanceError("audit_source_missing", str(exc)) from exc
+    except ConfigError as exc:
+        # An unparseable profile (bad line, bad UTF-8) is an invalid source,
+        # not a programming error: keep it inside the clearance contract.
+        raise ClearanceError("audit_source_invalid", str(exc)) from exc
 
 
 def _source_config_sha256(config_dir: Path, base_config: Path | None) -> str:

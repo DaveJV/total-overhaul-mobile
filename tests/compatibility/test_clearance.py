@@ -12,6 +12,7 @@ from total_overhaul_mobile.compatibility.clearance import (
     generate_clearance,
     resolve_source_model,
 )
+from total_overhaul_mobile.inventory.config import ConfigError
 from total_overhaul_mobile.packaging.gates import CompatibilityClearance, compatibility_blockers
 from total_overhaul_mobile.packaging.manifest import ManifestDataset, ManifestRecord
 from total_overhaul_mobile.packaging.order import OrderSpec, resolve_order
@@ -243,6 +244,42 @@ class ResolveSourceModelTests(unittest.TestCase):
             model = resolve_source_model(_config(cfg))
             self.assertEqual(model.content, ["Morrowind.esm"])
             self.assertEqual(model.groundcover, ["Grass.esp"])
+
+
+class UnparseableSourceTests(unittest.TestCase):
+    def test_unparseable_openmw_cfg_is_audit_source_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "src"
+            root.mkdir()
+            cfg = root / "openmw.cfg"
+            cfg.write_text(
+                'content="Foo.esp"\nthis line is not valid\n', encoding="utf-8"
+            )
+            out = Path(tmp) / "out" / "clearance.json"
+            out.parent.mkdir()
+            prior = b'{"prior":true}'
+            out.write_bytes(prior)
+
+            with self.assertRaises(ClearanceError) as ctx:
+                generate_clearance(_config(cfg), out)
+            self.assertEqual(ctx.exception.code, "audit_source_invalid")
+            self.assertIsInstance(ctx.exception.__cause__, ConfigError)
+            self.assertEqual(out.read_bytes(), prior)
+
+            toml_path = Path(tmp) / "config.toml"
+            toml_path.write_text(f'source.config = "{cfg.as_posix()}"\n', encoding="utf-8")
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                status = cli_main(
+                    ["audit", "--config", str(toml_path), "--out", str(out), "--json"]
+                )
+            self.assertEqual(status, 2)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["status"], "error")
+            self.assertEqual(payload["code"], "audit_source_invalid")
+            self.assertNotIn("Traceback", stderr.getvalue())
+            self.assertEqual(out.read_bytes(), prior)
 
 
 class ProgressEventTests(unittest.TestCase):
