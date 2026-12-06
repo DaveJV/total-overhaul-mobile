@@ -9,10 +9,14 @@ from pathlib import Path
 
 from pipeline_fixtures import make_fixture, write_config
 
+from total_overhaul_mobile import __version__
 from total_overhaul_mobile.cli import main
 
 
 class CliTests(unittest.TestCase):
+    def test_package_version_is_the_beta_value(self) -> None:
+        self.assertEqual(__version__, "0.2.0b1")
+
     def test_help_without_command_is_zero(self) -> None:
         stream = io.StringIO()
         with contextlib.redirect_stdout(stream):

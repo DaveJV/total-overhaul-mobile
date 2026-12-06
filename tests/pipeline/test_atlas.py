@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import os
 import struct
+import subprocess
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -333,6 +336,42 @@ class AtlasResolveTests(unittest.TestCase):
                 runner=stub_runner,
             )
         self.assertEqual(caught.exception.code, "atlas_candidate_ambiguous")
+
+
+class EncoderLaunchFlagTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows process launch flags")
+    def test_encoder_default_launch_hides_console_and_sets_stdin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            encoder = root / "texconv.exe"
+            encoder.write_bytes(b"stub encoder")
+            source = root / "source.dds"
+            source.write_bytes(build_bc1(4, 4))
+            captured: list[dict] = []
+
+            def fake_run(command, **kwargs):
+                captured.append(kwargs)
+                output = Path(command[command.index("-o") + 1])
+                (output / "encoded.dds").write_bytes(build_bc1(4, 4))
+                return types.SimpleNamespace(returncode=0, stderr="", stdout="")
+
+            with mock.patch.object(
+                atlas.subprocess, "run", side_effect=fake_run
+            ) as patched:
+                atlas.run_encoder(
+                    encoder,
+                    source,
+                    root / "stage",
+                    width=4,
+                    height=4,
+                    mipmaps=1,
+                    format_label="BC1",
+                )
+            kwargs = patched.call_args.kwargs
+            self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
+            flags = int(kwargs["creationflags"])
+            self.assertTrue(flags & subprocess.CREATE_NEW_PROCESS_GROUP)
+            self.assertTrue(flags & subprocess.CREATE_NO_WINDOW)
 
 
 if __name__ == "__main__":

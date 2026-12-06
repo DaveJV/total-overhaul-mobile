@@ -6,4 +6,4 @@ pipeline are in :mod:`total_overhaul_mobile.cli` and
 :mod:`total_overhaul_mobile.paths`.
 """
 
-__version__ = "0.1.0a1"
+__version__ = "0.2.0b1"

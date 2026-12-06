@@ -17,6 +17,7 @@ reference-equivalent.
 from __future__ import annotations
 
 import math
+import os
 import shutil
 import struct
 import subprocess
@@ -295,15 +296,22 @@ def run_encoder(
         str(copied),
     ]
     if runner is None:
-        try:
-            completed = subprocess.run(
-                command,
-                cwd=stage,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
+        run_kwargs: dict[str, Any] = {
+            "cwd": stage,
+            "capture_output": True,
+            "text": True,
+            "timeout": timeout,
+            "check": False,
+            # Never let a windowed executable inherit an invalid null stdin.
+            "stdin": subprocess.DEVNULL,
+        }
+        if os.name == "nt":
+            run_kwargs["creationflags"] = (
+                subprocess.CREATE_NEW_PROCESS_GROUP
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0)
             )
+        try:
+            completed = subprocess.run(command, **run_kwargs)
         except OSError as exc:
             raise AtlasDependencyError(
                 "atlas_encoder_failed", f"could not start the encoder: {exc}"

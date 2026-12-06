@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -109,6 +110,41 @@ class RunnerTests(unittest.TestCase):
         runner = self.device.runner()
         with self.assertRaises(AdbTimeout):
             runner.run(["shell", "echo", ], timeout=0.2)
+
+
+class LaunchFlagTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows process launch flags")
+    def test_windowed_launch_hides_the_console_and_never_inherits_null_stdin(
+        self,
+    ) -> None:
+        captured: list[dict[str, object]] = []
+
+        class FakeProcess:
+            pid = 4321
+            returncode = 0
+
+            def communicate(self, input=None, timeout=None):
+                return b"", b""
+
+            def poll(self):
+                return 0
+
+        def fake_popen(argv, **kwargs):
+            captured.append(kwargs)
+            return FakeProcess()
+
+        runner = AdbRunner(
+            ("adb",),
+            transport_id="1",
+            popen=fake_popen,  # type: ignore[arg-type]
+            env={},
+        )
+        runner.run(["shell", "echo hi"])
+        kwargs = captured[0]
+        flags = int(kwargs["creationflags"])
+        self.assertTrue(flags & subprocess.CREATE_NEW_PROCESS_GROUP)
+        self.assertTrue(flags & subprocess.CREATE_NO_WINDOW)
+        self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

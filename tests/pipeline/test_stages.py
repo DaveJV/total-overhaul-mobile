@@ -7,6 +7,7 @@ from pathlib import Path
 from total_overhaul_mobile.pipeline.stages import (
     StageEngine,
     code_digest,
+    python_sources,
     stage_key,
 )
 from total_overhaul_mobile.pipeline.util import sha256_file
@@ -131,6 +132,23 @@ class StageEngineTests(unittest.TestCase):
         candidates = engine.clean_candidates()
         self.assertIn(first.directory.resolve(), [item.resolve() for item in candidates])
         self.assertEqual(len(candidates), 1)
+
+
+class FrozenDigestTests(unittest.TestCase):
+    def test_an_empty_source_tree_has_no_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(python_sources(tmp), ())
+
+    def test_frozen_layout_copy_of_the_package_keeps_the_same_digest(self) -> None:
+        import shutil
+
+        package_root = Path(__file__).resolve().parents[2] / "src" / "total_overhaul_mobile"
+        with tempfile.TemporaryDirectory() as tmp:
+            frozen = Path(tmp) / "_internal" / "total_overhaul_mobile"
+            shutil.copytree(package_root, frozen)
+            source_digest = code_digest(package_root)
+            self.assertTrue(source_digest)
+            self.assertEqual(source_digest, code_digest(frozen))
 
 
 if __name__ == "__main__":

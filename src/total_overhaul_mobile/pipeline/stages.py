@@ -24,7 +24,7 @@ import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .util import (
     atomic_write_json,
@@ -50,6 +50,17 @@ def _python_sources(src_root: Path) -> list[Path]:
             continue
         files.append(path)
     return sorted(files, key=lambda item: item.as_posix())
+
+
+def python_sources(src_root: str | Path) -> tuple[Path, ...]:
+    """Every package ``.py`` file in deterministic order.
+
+    ``run_build`` uses this to fail closed when a frozen layout did not ship
+    the package sources as data: hashing zero files would otherwise yield a
+    constant digest that cannot invalidate anything.
+    """
+
+    return tuple(_python_sources(Path(src_root)))
 
 
 def code_digest(src_root: str | Path) -> str:
@@ -205,6 +216,10 @@ class StageEngine:
         src_root: str | Path | None = None,
         src_roots: Any = None,
         resume: bool = True,
+        progress: Callable[[dict[str, Any]], None] | None = None,
+        stage_order: Any = None,
+        stage_count: int | None = None,
+        code_digest_override: str | None = None,
     ) -> None:
         self.out_root = Path(out_root).expanduser().resolve()
         self.stages_root = self.out_root / "stages"
@@ -215,9 +230,29 @@ class StageEngine:
             managed.extend(Path(root) for root in src_roots)
         self.src_roots = managed
         self.resume = resume
-        self.code_digest = code_digest_many(managed) if managed else ""
+        if code_digest_override is not None:
+            self.code_digest = str(code_digest_override)
+        else:
+            self.code_digest = code_digest_many(managed) if managed else ""
+        self.progress = progress
+        self.stage_order = tuple(stage_order) if stage_order is not None else ()
+        self.stage_count = (
+            int(stage_count)
+            if stage_count is not None
+            else len(self.stage_order)
+        )
         self.state_path = self.out_root / "build-state.json"
         self.state = self._load_state()
+
+    def _report(self, event: dict[str, Any]) -> None:
+        """Callbacks are advisory: a GUI bug must never fail a build."""
+
+        if self.progress is None:
+            return
+        try:
+            self.progress(event)
+        except Exception:
+            pass
 
     # -- state -----------------------------------------------------------
     def _load_state(self) -> dict[str, Any]:
@@ -321,6 +356,16 @@ class StageEngine:
         )
         if not resumed:
             ctx.fail("stage started but not completed")
+        if stage in self.stage_order:
+            self._report(
+                {
+                    "event": "stage_started",
+                    "stage": stage,
+                    "index": self.stage_order.index(stage),
+                    "stage_count": self.stage_count,
+                    "resumed": resumed,
+                }
+            )
         return ctx
 
     def clean_candidates(self) -> list[Path]:
