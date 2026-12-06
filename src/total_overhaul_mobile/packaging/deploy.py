@@ -19,6 +19,12 @@ Critical files (config, launcher files and the install marker) are hash-verified
 at every level.  Transfer completion, verification level and runtime success
 are reported as three separate fields.
 
+Interrupted marker writes and confirmed replacements are resumed from a durable
+journal claim.  A temp marker is never adopted by filename alone: its schema,
+payload, target and identity must match the local journal.  A confirmed
+replacement keeps the target marker in a ``replacing`` state until the new
+payload is complete.
+
 This module never selects a device silently, never switches routes, never
 enables debugging, never deletes outside the owned install target and never
 touches saves.
@@ -79,8 +85,11 @@ from ..paths import is_launcher_owned_config_path, posix_paths_overlap
 JOURNAL_SCHEMA = "transfer-journal-1"
 MARKER_NAME = ".tom-install.json"
 MARKER_SCHEMA = "tom-install-1"
+MARKER_TEMP_SUFFIX = ".tom-part"
 CONFIG_MARKER_NAME = ".tom-config.json"
 CONFIG_MARKER_SCHEMA = "tom-config-1"
+CLAIM_SCHEMA = "tom-claim-1"
+CONFIG_REPLACEMENT_SCHEMA = "tom-config-replacement-1"
 REPORT_SCHEMA = "deploy-report-1"
 VERIFICATION_LEVELS = ("sizes", "full")
 BATCH_FILES = 256
@@ -94,6 +103,17 @@ def _now() -> str:
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _backup_stamp(journal: dict[str, Any]) -> str:
+    """A stable directory stamp for backup files from one replacement."""
+
+    record = journal.get("config_replacement")
+    value = record.get("confirmed_at") if isinstance(record, dict) else None
+    if not isinstance(value, str):
+        value = _now()
+    cleaned = "".join(char for char in value if char.isalnum())
+    return cleaned[:20] or "backup"
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -163,7 +183,7 @@ class InstallMarker:
                 "target_marker_invalid",
                 "install marker is missing " + ", ".join(missing),
             )
-        if payload["state"] not in {"incomplete", "complete"}:
+        if payload["state"] not in {"incomplete", "complete", "replacing"}:
             raise TransferRefused(
                 "target_marker_invalid", "install marker has an unknown state"
             )
@@ -337,6 +357,33 @@ def _load_journal(
             plan=plan, target=target, identity=identity, verification=verification
         ), "journal_batches_invalid"
     return payload, None
+
+
+def _journal_claim(
+    journal: dict[str, Any],
+    *,
+    payload_digest: str,
+    target: str,
+    identity_digest: str,
+) -> dict[str, Any] | None:
+    """Return the durable claim only when it belongs to this exact transfer.
+
+    A temp marker is never adopted from its filename alone.  The claim must be
+    present in the local journal and bound to the same payload, target and
+    device identity that the current run selected.
+    """
+
+    claim = journal.get("claim")
+    if not isinstance(claim, dict) or claim.get("schema") != CLAIM_SCHEMA:
+        return None
+    expected = {
+        "payload_digest": payload_digest,
+        "target": target,
+        "identity_digest": identity_digest,
+    }
+    if any(claim.get(key) != value for key, value in expected.items()):
+        return None
+    return claim
 
 
 # ---------------------------------------------------------------------------
@@ -580,12 +627,14 @@ class Deployer:
         )
         self.journal: dict[str, Any] = {}
         self.journal_warning: str | None = None
+        self._journal_loaded = False
         self.marker: InstallMarker | None = None
         self.config_marker: ConfigMarker | None = None
         self.target_decision = "unknown"
         self.config_decision = "none"
         self.config_modified = False
         self.replacement_planned = False
+        self._pending_config_confirmation: str | None = None
         self.batches: list[Batch] = []
         self._verified_digests: dict[str, str] = {}
         self.report = DeployReport(
@@ -614,7 +663,32 @@ class Deployer:
             )
 
     # -- preflight --------------------------------------------------------
+    def _load_journal_once(self) -> None:
+        if self._journal_loaded:
+            return
+        self.journal, self.journal_warning = _load_journal(
+            self.journal_file,
+            plan=self.plan,
+            target=self.target,
+            identity=self.identity,
+            verification=self.verification,
+        )
+        self._journal_loaded = True
+
+    def _trusted_claim(self) -> dict[str, Any] | None:
+        """A claim is trusted only from an existing, non-stale local journal."""
+
+        if not self.journal_file.is_file() or self.journal_warning is not None:
+            return None
+        return _journal_claim(
+            self.journal,
+            payload_digest=self.plan.payload_digest,
+            target=self.target,
+            identity_digest=self.identity.digest,
+        )
+
     def prepare(self) -> DeployReport:
+        self._load_journal_once()
         self._check_local_payload()
         if not self.transport.is_dir(self.game_root):
             raise TransferRefused(
@@ -632,13 +706,13 @@ class Deployer:
                 "device_toolbox_incomplete",
                 "the device is missing required tools: " + ", ".join(missing),
             )
+        self._inspect_target()
         if self.config_files:
             if not self.config_root:
                 raise TransferRefused(
                     "config_root_missing", "config files require an explicit config root"
                 )
             self._inspect_config()
-        self._inspect_target()
         self._check_capacity()
         return self.report
 
@@ -689,10 +763,16 @@ class Deployer:
                 "saves_inside_target",
                 f"{self.target} contains a 'saves' directory; refusing to touch it",
             )
+        temp_name = MARKER_NAME + MARKER_TEMP_SUFFIX
         if not exists or not names:
             self.target_decision = "fresh"
             return
         if MARKER_NAME not in names:
+            if names == [temp_name]:
+                self._validate_interrupted_install_claim(temp_name)
+                self.target_decision = "fresh"
+                self.report.install_marker = "interrupted_claim"
+                return
             raise TransferRefused(
                 "target_not_owned",
                 f"{self.target} is not empty and has no {MARKER_NAME} marker",
@@ -702,9 +782,31 @@ class Deployer:
                 f"{self.target}/{MARKER_NAME}", max_bytes=64 * 1024
             )
         )
+        if self.marker.state == "replacing":
+            # A replacement keeps this marker until the new payload is complete.
+            # It is only resumable when the local journal proves the same
+            # acknowledged replacement, or when replacement is requested again.
+            self.replacement_planned = True
+            self.report.install_marker = "replacing"
+            if not (
+                self.replace_recognized
+                or self._replacement_resume_authorized(self.marker)
+            ):
+                raise TransferRefused(
+                    "replacement_incomplete",
+                    "an earlier confirmed replacement of this target was "
+                    "interrupted and its intent is not in the local journal; "
+                    "pass --replace-recognized and confirm to finish it",
+                )
+            self.target_decision = "replace"
+            self.report.replacement_planned = True
+            return
         if self.marker.identity_digest != self.identity.digest:
             self.replacement_planned = True
-            if not self.replace_recognized:
+            if not (
+                self.replace_recognized
+                or self._replacement_resume_authorized(self.marker)
+            ):
                 raise TransferRefused(
                     "identity_mismatch",
                     "the target was installed for another device identity; "
@@ -713,7 +815,10 @@ class Deployer:
             self.target_decision = "replace"
         elif self.marker.payload_digest != self.plan.payload_digest:
             self.replacement_planned = True
-            if not self.replace_recognized:
+            if not (
+                self.replace_recognized
+                or self._replacement_resume_authorized(self.marker)
+            ):
                 raise TransferRefused(
                     "recognized_installation",
                     "the target holds a different recognized installation; "
@@ -727,13 +832,75 @@ class Deployer:
         self.report.install_marker = self.marker.state
         self.report.replacement_planned = self.replacement_planned
 
+    def _validate_interrupted_install_claim(self, temp_name: str) -> None:
+        """Adopt an interrupted first marker write only when it is provably ours.
+
+        A lone ``.tom-install.json.tom-part`` is not ownership evidence.  The
+        temp file must be a valid marker that matches the durable local claim
+        for this payload, target and device identity.
+        """
+
+        claim = self._trusted_claim()
+        if claim is None or claim.get("state") not in {"claimed", "replacing"}:
+            raise TransferRefused(
+                "target_not_owned",
+                f"{self.target} contains only a temporary marker and no matching "
+                "local journal claim; refusing to adopt it",
+            )
+        marker = InstallMarker.from_bytes(
+            self.transport.read_file(f"{self.target}/{temp_name}", max_bytes=64 * 1024)
+        )
+        if (
+            marker.payload_digest != self.plan.payload_digest
+            or marker.identity_digest != self.identity.digest
+            or marker.install_id != claim.get("install_id")
+            or marker.created_at != claim.get("created_at")
+        ):
+            raise TransferRefused(
+                "target_not_owned",
+                f"{self.target} contains a temporary marker that does not match "
+                "the local journal claim; refusing to adopt it",
+            )
+
+    def _replacement_claim(self) -> dict[str, Any] | None:
+        claim = self._trusted_claim()
+        if claim is None or claim.get("replacement") is not True:
+            return None
+        return claim
+
+    def _replacement_resume_authorized(self, marker: InstallMarker) -> bool:
+        """True only for the same acknowledged replacement recorded locally."""
+
+        claim = self._replacement_claim()
+        if claim is None or not isinstance(claim.get("confirmed_at"), str):
+            return False
+        if claim.get("state") not in {"replacing", "claimed"}:
+            # A completed replacement is not a standing authorization for a
+            # later, different replacement.
+            return False
+        previous = claim.get("previous")
+        if not isinstance(previous, dict):
+            return False
+        if marker.state == "replacing":
+            # The marker now carries the new payload but the old install id.
+            return (
+                previous.get("install_id") == marker.install_id
+                and previous.get("created_at") == marker.created_at
+            )
+        return (
+            previous.get("install_id") == marker.install_id
+            and previous.get("payload_digest") == marker.payload_digest
+            and previous.get("identity_digest") == marker.identity_digest
+        )
+
     # -- config ownership -------------------------------------------------
     def _inspect_config(self) -> None:
         """Decide how to install config before any device mutation.
 
         A non-empty config directory is only usable when this tool wrote the
         marker.  Changed owned files are detected here and are never
-        overwritten without ``replace_recognized`` plus confirmation.
+        overwritten without ``replace_recognized`` plus confirmation, or a
+        durable confirmation for a replacement that is still in progress.
         """
 
         assert self.config_root is not None
@@ -744,11 +911,17 @@ class Deployer:
                 f"config root is not a directory: {self.config_root}",
             )
         names = self.transport.list_dir(self.config_root) if exists else []
+        temp_name = CONFIG_MARKER_NAME + MARKER_TEMP_SUFFIX
         if not exists or not names:
             self.config_decision = "fresh"
             self.report.config_marker = "absent"
             return
         if CONFIG_MARKER_NAME not in names:
+            if names == [temp_name]:
+                self.config_marker = self._interrupted_config_marker()
+                self.config_decision = "resume"
+                self.report.config_marker = "interrupted_claim"
+                return
             raise TransferRefused(
                 "config_not_owned",
                 (
@@ -768,10 +941,11 @@ class Deployer:
             # _verify_config_state report any mismatch as a verification error.
             self.config_decision = "verify"
             return
+        confirmed = self._config_replacement_confirmed()
         replacement = False
         if self.config_marker.identity_digest != self.identity.digest:
             replacement = True
-            if not self.replace_recognized:
+            if not (self.replace_recognized or confirmed):
                 raise TransferRefused(
                     "config_identity_mismatch",
                     "the config directory belongs to another device identity; "
@@ -779,7 +953,7 @@ class Deployer:
                 )
         elif self.config_marker.payload_digest != self.plan.payload_digest:
             replacement = True
-            if not self.replace_recognized:
+            if not (self.replace_recognized or confirmed):
                 raise TransferRefused(
                     "config_recognized",
                     "the config directory holds a different recognized "
@@ -787,7 +961,11 @@ class Deployer:
                 )
 
         self.config_modified = self._config_files_changed()
-        if self.config_modified and not replacement and not self.replace_recognized:
+        if (
+            self.config_modified
+            and not replacement
+            and not (self.replace_recognized or confirmed)
+        ):
             raise TransferRefused(
                 "config_modified",
                 (
@@ -802,6 +980,57 @@ class Deployer:
             self.config_decision = "existing_complete"
         else:
             self.config_decision = "resume"
+
+    def _interrupted_config_marker(self) -> ConfigMarker:
+        """Validate a lone config temp marker against the durable local claim."""
+
+        assert self.config_root is not None
+        claim = self._trusted_claim()
+        if (
+            claim is None
+            or claim.get("state") not in {"claimed", "replacing"}
+            or claim.get("config_root") != self.config_root
+        ):
+            raise TransferRefused(
+                "config_not_owned",
+                f"{self.config_root} contains only a temporary marker and no "
+                "matching local journal claim; refusing to adopt it",
+            )
+        marker = ConfigMarker.from_bytes(
+            self.transport.read_file(
+                f"{self.config_root}/{CONFIG_MARKER_NAME}{MARKER_TEMP_SUFFIX}",
+                max_bytes=64 * 1024,
+            )
+        )
+        if (
+            marker.payload_digest != self.plan.payload_digest
+            or marker.identity_digest != self.identity.digest
+            or marker.created_at != claim.get("config_created_at")
+        ):
+            raise TransferRefused(
+                "config_not_owned",
+                f"{self.config_root} contains a temporary marker that does not "
+                "match the local journal claim; refusing to adopt it",
+            )
+        return marker
+
+    def _config_replacement_confirmed(self) -> bool:
+        """True only for a still-unfinished, already confirmed replacement."""
+
+        record = self.journal.get("config_replacement")
+        if not isinstance(record, dict):
+            return False
+        if record.get("state") not in {"confirmed", "applying"}:
+            return False
+        expected = {
+            "config_root": self.config_root,
+            "target": self.target,
+            "payload_digest": self.plan.payload_digest,
+            "identity_digest": self.identity.digest,
+        }
+        if any(record.get(key) != value for key, value in expected.items()):
+            return False
+        return isinstance(record.get("confirmed_at"), str)
 
     def _config_files_changed(self) -> bool:
         if not self.config_files:
@@ -830,26 +1059,83 @@ class Deployer:
         if not self.config_files or self.config_decision != "replace":
             return
         assert self.config_root is not None
-        prompt = (
-            f"Replace the tool-owned config files at {self.config_root}? "
-            "Existing files will be backed up on this host first."
-        )
-        if self.confirm is None or not self.confirm(prompt):
-            raise TransferRefused(
-                "replace_not_confirmed",
-                "replacement of the tool-owned config directory was not confirmed",
+        if not self._config_replacement_confirmed():
+            prompt = (
+                f"Replace the tool-owned config files at {self.config_root}? "
+                "Existing files will be backed up on this host first."
             )
+            if self.confirm is None or not self.confirm(prompt):
+                raise TransferRefused(
+                    "replace_not_confirmed",
+                    "replacement of the tool-owned config directory was not confirmed",
+                )
+            # Held in memory until the target prompt (if any) also succeeds, so
+            # a declined replacement leaves no durable auto-replace intent.
+            self._pending_config_confirmation = _now()
         self._backup_config()
         self.report.replacement_planned = True
 
+    def _record_config_confirmation(self) -> None:
+        """Persist an accepted config replacement before the first mutation."""
+
+        if not self.config_files or self._pending_config_confirmation is None:
+            return
+        if self._config_replacement_confirmed():
+            return
+        confirmed_at = self._pending_config_confirmation
+        previous = self.config_marker
+        self.journal["config_replacement"] = {
+            "schema": CONFIG_REPLACEMENT_SCHEMA,
+            "config_root": self.config_root,
+            "target": self.target,
+            "payload_digest": self.plan.payload_digest,
+            "identity_digest": self.identity.digest,
+            "state": "confirmed",
+            "confirmed_at": confirmed_at,
+            "previous": {
+                "payload_digest": previous.payload_digest if previous else None,
+                "identity_digest": previous.identity_digest if previous else None,
+            },
+        }
+        self._save_journal()
+
     def _backup_config(self) -> None:
+        """Pull changed owned config files without overwriting older backups.
+
+        Each replacement event gets its own directory.  The journal records the
+        event and exact host path so a retry of the same event does not pull
+        the same file twice, while a later replacement keeps every earlier
+        backup intact.
+        """
+
         assert self.config_root is not None
+        recorded = self.journal.get("config_backup")
+        if not isinstance(recorded, dict):
+            recorded = {}
+            self.journal["config_backup"] = recorded
+        event = self._pending_config_confirmation
+        if event is None:
+            replacement = self.journal.get("config_replacement")
+            if isinstance(replacement, dict):
+                event = replacement.get("confirmed_at")
+        changed = False
         for item in self.config_files:
             if not self.transport.is_file(item.remote_path):
                 continue
+            existing = recorded.get(item.remote_path)
+            if (
+                isinstance(existing, dict)
+                and existing.get("event") == event
+                and isinstance(existing.get("path"), str)
+                and Path(existing["path"]).is_file()
+            ):
+                continue
+            stamp = str(event or _backup_stamp(self.journal))
+            stamp = "".join(char for char in stamp if char.isalnum())[:20] or "backup"
             destination = (
                 self.artifact_root
                 / "backup"
+                / f"{stamp}-{uuid.uuid4().hex[:8]}"
                 / (item.role or "config")
                 / Path(item.remote_path).name
             )
@@ -862,6 +1148,13 @@ class Deployer:
                     f"cannot back up config file {item.remote_path}: "
                     f"{completed.error_text()}"
                 )
+            recorded[item.remote_path] = {
+                "event": event,
+                "path": str(destination),
+            }
+            changed = True
+        if changed:
+            self._save_journal()
 
     def _claim_config(self) -> None:
         if not self.config_files:
@@ -878,6 +1171,17 @@ class Deployer:
             created_at=previous.created_at if previous else timestamp,
             updated_at=timestamp,
         )
+        # Persist the intended config marker identity and the in-progress
+        # replacement before the temp marker can exist on the device.
+        claim = self.journal.get("claim")
+        if isinstance(claim, dict):
+            claim["config_root"] = self.config_root
+            claim["config_created_at"] = marker.created_at
+        record = self.journal.get("config_replacement")
+        if isinstance(record, dict) and record.get("state") == "confirmed":
+            record["state"] = "applying"
+            record["applying_at"] = timestamp
+        self._save_journal()
         self._write_config_marker(marker)
         self.config_marker = marker
         self.report.config_marker = "incomplete"
@@ -902,12 +1206,18 @@ class Deployer:
                 "config_marker_verify_failed",
                 "tool-owned config marker read-back does not match",
             )
+        self.config_marker = marker
         self.report.config_marker = "complete"
+        record = self.journal.get("config_replacement")
+        if isinstance(record, dict):
+            record["state"] = "done"
+            record["completed_at"] = _now()
+            self._save_journal()
 
     def _write_config_marker(self, marker: ConfigMarker) -> None:
         assert self.config_root is not None
         remote = f"{self.config_root}/{CONFIG_MARKER_NAME}"
-        temp = f"{remote}.tom-part"
+        temp = f"{remote}{MARKER_TEMP_SUFFIX}"
         data = marker.to_bytes()
         self._config_shell(f"cat > {shlex.quote(temp)}", data)
         self._config_shell(f"mv {shlex.quote(temp)} {shlex.quote(remote)}")
@@ -1005,14 +1315,8 @@ class Deployer:
             self.report.transfer_complete = False
             self.report.finished_at = _now()
             return self.report
-        self.journal, self.journal_warning = _load_journal(
-            self.journal_file,
-            plan=self.plan,
-            target=self.target,
-            identity=self.identity,
-            verification=self.verification,
-        )
-        if self.journal_warning:
+        self._load_journal_once()
+        if self.journal_warning and self.journal_warning not in self.warnings:
             self.warnings.append(self.journal_warning)
         if verify_only:
             if not self.journal_file.is_file() or self.journal_warning:
@@ -1082,37 +1386,134 @@ class Deployer:
         return bool(self.cancel is not None and self.cancel.is_set())
 
     def _claim_target(self) -> None:
+        marker_path = f"{self.target}/{MARKER_NAME}"
+        temp_marker = f"{marker_path}{MARKER_TEMP_SUFFIX}"
+        replacement_previous: dict[str, Any] | None = None
+        confirmed_at: str | None = None
         if self.target_decision == "replace":
-            prompt = (
-                f"Replace the recognized installation at {self.target}? "
-                "Files in that directory will be deleted. Saves are never touched."
-            )
-            if self.confirm is None or not self.confirm(prompt):
+            previous = self.marker
+            if previous is None:
                 raise TransferRefused(
-                    "replace_not_confirmed",
-                    "replacement of a recognized installation was not confirmed",
+                    "target_not_owned", "replacement requires an inspected marker"
+                )
+            if not self._replacement_resume_authorized(previous):
+                prompt = (
+                    f"Replace the recognized installation at {self.target}? "
+                    "Files in that directory will be deleted. Saves are never touched."
+                )
+                if self.confirm is None or not self.confirm(prompt):
+                    raise TransferRefused(
+                        "replace_not_confirmed",
+                        "replacement of a recognized installation was not confirmed",
+                    )
+            timestamp = _now()
+            existing = self._replacement_claim()
+            if existing is not None and previous.state == "replacing":
+                recorded_previous = existing.get("previous")
+                if isinstance(recorded_previous, dict):
+                    replacement_previous = recorded_previous
+                else:
+                    replacement_previous = {
+                        "install_id": previous.install_id,
+                        "created_at": previous.created_at,
+                        "payload_digest": previous.payload_digest,
+                        "identity_digest": previous.identity_digest,
+                        "state": previous.state,
+                    }
+                confirmed_at = existing.get("confirmed_at") or timestamp
+            else:
+                replacement_previous = {
+                    "install_id": previous.install_id,
+                    "created_at": previous.created_at,
+                    "payload_digest": previous.payload_digest,
+                    "identity_digest": previous.identity_digest,
+                    "state": previous.state,
+                }
+                confirmed_at = timestamp
+            # Persist the accepted replacement before any further device call,
+            # including the read-only checks, so a drop cannot lose the
+            # acknowledgment.  The on-device marker stays until the new
+            # installation is complete.
+            self.journal["claim"] = {
+                "schema": CLAIM_SCHEMA,
+                "target": self.target,
+                "payload_digest": self.plan.payload_digest,
+                "identity_digest": self.identity.digest,
+                "install_id": previous.install_id,
+                "created_at": previous.created_at,
+                "state": "replacing",
+                "replacement": True,
+                "previous": replacement_previous,
+                "confirmed_at": confirmed_at,
+            }
+            self._save_journal()
+            self._record_config_confirmation()
+            # Re-read the marker immediately before the destructive step so a
+            # changed device state cannot be claimed on the strength of an
+            # earlier inspection.
+            current = InstallMarker.from_bytes(
+                self.transport.read_file(marker_path, max_bytes=64 * 1024)
+            )
+            if (
+                current.install_id != previous.install_id
+                or current.created_at != previous.created_at
+                or current.state != previous.state
+            ):
+                raise TransferRefused(
+                    "target_changed",
+                    "the target ownership marker changed after inspection; rerun",
                 )
             names = self.transport.list_dir(self.target)
             if any(name.lower() == "saves" for name in names):
                 raise TransferRefused(
-                    "saves_inside_target", "refusing to replace a target containing saves"
+                    "saves_inside_target",
+                    "refusing to replace a target containing saves",
                 )
+            replacing = InstallMarker(
+                install_id=previous.install_id,
+                payload_digest=self.plan.payload_digest,
+                identity_digest=self.identity.digest,
+                state="replacing",
+                created_at=previous.created_at,
+                updated_at=timestamp,
+            )
+            self.transport.write_file_atomic(marker_path, replacing.to_bytes())
+            self.marker = replacing
             for name in names:
+                if name == MARKER_NAME:
+                    continue
                 self.transport.remove_tree(f"{self.target}/{name}")
         elif not self.transport.exists(self.target):
+            self._record_config_confirmation()
             self.transport.mkdir(self.target)
-        temp_marker = f"{self.target}/{MARKER_NAME}.tom-part"
+        else:
+            self._record_config_confirmation()
         self.transport.delete_many([temp_marker])
         timestamp = _now()
+        install_id = self.marker.install_id if self.marker else uuid.uuid4().hex
+        created_at = self.marker.created_at if self.marker else timestamp
         self.marker = InstallMarker(
-            install_id=self.marker.install_id if self.marker else uuid.uuid4().hex,
+            install_id=install_id,
             payload_digest=self.plan.payload_digest,
             identity_digest=self.identity.digest,
             state="incomplete",
-            created_at=self.marker.created_at if self.marker else timestamp,
+            created_at=created_at,
             updated_at=timestamp,
         )
-        self.transport.write_file_atomic(f"{self.target}/{MARKER_NAME}", self.marker.to_bytes())
+        self.journal["claim"] = {
+            "schema": CLAIM_SCHEMA,
+            "target": self.target,
+            "payload_digest": self.plan.payload_digest,
+            "identity_digest": self.identity.digest,
+            "install_id": install_id,
+            "created_at": created_at,
+            "state": "claimed",
+            "replacement": replacement_previous is not None,
+            "previous": replacement_previous,
+            "confirmed_at": confirmed_at,
+        }
+        self._save_journal()
+        self.transport.write_file_atomic(marker_path, self.marker.to_bytes())
         self.report.install_marker = "incomplete"
 
     def _normalize_journal_batches(self) -> None:
@@ -1473,10 +1874,25 @@ class Deployer:
             raise TransferRefused(
                 "marker_verify_failed", "install marker read-back does not match"
             )
+        self.marker = final
         self.report.install_marker = "complete"
+        claim = self.journal.get("claim")
+        if isinstance(claim, dict):
+            claim["state"] = "complete"
+            claim["completed_at"] = _now()
+            self._save_journal()
 
     def _push_config_files(self) -> None:
         self._claim_config()
+        # Stale partial config files from an interrupted push are inside the
+        # tool-owned config directory only; remove them before this attempt.
+        stale = [
+            f"{item.remote_path}{MARKER_TEMP_SUFFIX}"
+            for item in self.config_files
+            if item.remote_path.startswith((self.config_root or "") + "/")
+        ]
+        if stale:
+            self._config_shell("rm -f " + " ".join(shlex.quote(path) for path in stale))
         for item in self.config_files:
             if not item.remote_path.startswith((self.config_root or "") + "/"):
                 raise TransferRefused(

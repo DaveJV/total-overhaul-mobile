@@ -25,7 +25,7 @@ Build-only needs no device. USB and wireless deployment share one backend with e
 
 ## Recovery notes
 
-Two ownership-marker interruptions and an interrupted confirmed replacement fail closed and do not resume. Deploy to a new scoped target and its new sibling config directory. Do not delete either directory wholesale. The exact cases, the F1/F1b single-temp-file alternative, and safe target choice are in [deploy recovery](user/deploy.md#interrupted-marker-writes-and-failed-replacement).
+Interrupted ownership-marker writes and a confirmed replacement now resume from the bundle journal when the temp marker or `replacing` marker matches the recorded payload, target and device identity. A plain rerun finishes an interrupted replacement that was already confirmed. Malformed, foreign, unjournalled or extra-entry temp markers still fail closed, as does a replacement whose journal no longer matches; then choose a new scoped target. Earlier config backups are kept. Details and safe target choice are in [deploy recovery](user/deploy.md#interrupted-marker-writes-and-replacement-recovery).
 
 ## Read next
 

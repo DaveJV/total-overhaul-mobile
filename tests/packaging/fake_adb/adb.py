@@ -568,6 +568,12 @@ def main(argv: list[str]) -> int:
                 print(state.get("fail_message", "device offline"), file=sys.stderr)
                 return 1
             state["shell_fail_after"] = int(state["shell_fail_after"]) - 1
+        fail_on = state.get("shell_fail_on")
+        if fail_on:
+            patterns = [fail_on] if isinstance(fail_on, str) else list(fail_on)
+            if any(str(pattern) in rest[0] for pattern in patterns):
+                print(state.get("fail_message", "device offline"), file=sys.stderr)
+                return 1
         code = run_script(state, rest[0], stdin)
         save_state(state)
         return code

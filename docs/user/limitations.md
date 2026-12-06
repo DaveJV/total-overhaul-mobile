@@ -41,15 +41,17 @@ It means one user-reported run on one device with one profile. It does not estab
 - Report transfer completion, verification level, and runtime status as three separate fields.
 - Manual transfer has no automated journal and no on-device readback. You must perform your own coverage and size check, and optionally your own SHA-256 check.
 
-## Fail-closed marker and replacement windows
+## Interrupted marker and replacement recovery
 
-Three ownership windows fail closed rather than resume. All were found by fault injection; none loses save data or launcher files.
+The two marker temp windows and an interrupted confirmed replacement now resume when the bundle journal proves the operation. All were found by fault injection; none loses save data or launcher files.
 
-- **F1.** Stopping between writing `.tom-config.json.tom-part` and renaming it leaves a config directory whose only entry is that temp file. Every rerun refuses `config_not_owned`.
-- **F1b.** The same window for `.tom-install.json.tom-part` refuses `target_not_owned`.
-- **F2.** An interrupted confirmed `--replace-recognized` replacement removes the old target marker and then deletes the target entries. A rerun, including `--verify-only`, then refuses `target_not_owned`; the old installation is no longer tool-owned and is not restored.
+- **Marker writes.** A directory whose only entry is this tool's `<marker>.tom-part` is claimed only when the temp marker has a valid schema and matches the payload, device identity and the durable journal claim. A malformed, foreign, unjournalled or extra-entry directory fails closed (`target_not_owned`, `target_marker_invalid` or `config_not_owned`).
+- **Confirmed replacement.** The accepted replacement is recorded in the journal and the marker is set to `replacing` before any entry is deleted. The marker stays until the new payload is complete. Rerunning without `--replace-recognized` finishes an interrupted replacement that the journal proves was already confirmed. The marker and identity are revalidated immediately before deletion.
+- **Remaining fail-closed cases.** Recovery depends on the local bundle journal. If the journal is missing, stale, or does not match the payload, target or identity, these windows fail closed and require a new scoped target. A `replacing` marker without a matching claim also fails closed. A completed replacement does not authorize a later, different replacement.
 
-The journal does not cover these windows. Recover by deploying to a new scoped target and its new sibling config directory. Do not delete either directory wholesale. For F1 and F1b only, if a directory contains nothing except this tool's `<marker>.tom-part` file, you may remove that single file and retry. See [deploy recovery](deploy.md#interrupted-marker-writes-and-failed-replacement).
+Earlier config backups are preserved: each replacement event writes its own `<bundle>/backup/<event>/<role>/` directory and never overwrites an earlier one.
+
+See [deploy recovery](deploy.md#interrupted-marker-writes-and-replacement-recovery).
 
 ## Atlas limits and evidence gap
 

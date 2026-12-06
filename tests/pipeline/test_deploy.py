@@ -358,11 +358,15 @@ class DeployInterfaceTests(unittest.TestCase):
         self.assertTrue(payload["transfer_complete"])
         bundle_config = Path(self.build.bundle_dir) / "config" / "settings.cfg"
         self.assertEqual(device.files()[path], bundle_config.read_bytes())
-        backup = (
-            Path(self.build.bundle_dir) / "backup" / "settings" / "settings.cfg"
-        )
-        self.assertTrue(backup.is_file())
-        self.assertEqual(backup.read_bytes(), tampered)
+        backups = [
+            candidate
+            for candidate in (Path(self.build.bundle_dir) / "backup").rglob(
+                "settings.cfg"
+            )
+            if candidate.parent.name == "settings"
+        ]
+        self.assertTrue(backups)
+        self.assertTrue(any(candidate.read_bytes() == tampered for candidate in backups))
 
     def test_transport_error_is_reported_as_json_without_a_traceback(self) -> None:
         device = FakeDevice.create(

@@ -67,7 +67,7 @@ launcher user-files root:      /storage/emulated/0/Android/data/com.ast.openmw/f
 
 In this layout the launcher user-files root, including `resources/vfs-mw`, is read by the generated override but is never written, and the launcher's own user config directory (`.../files/OpenMW/config`) is never written. The config directory defaults to `<target_root>-config`; if you use a different target root, the generated instructions JSON and deploy report give the exact paths. The build refuses a generated config directory inside the launcher user-files root, and deployment refuses the known launcher user config location (`config_root_launcher_owned`).
 
-Planning refuses a config directory that is nested in, equal to, or a parent of the payload target (`config_target_overlap`). A pre-existing config directory is refused unless it contains this tool's `.tom-config.json` marker (`config_not_owned`). A directory with the marker for another payload or device is refused unless you pass `--replace-recognized` and confirm; changed owned files, such as a runtime-written `settings.cfg`, are also refused until you confirm replacement. On confirmation the existing config files are pulled to `<bundle>/backup/` on the host before they are overwritten.
+Planning refuses a config directory that is nested in, equal to, or a parent of the payload target (`config_target_overlap`). A pre-existing config directory is refused unless it contains this tool's `.tom-config.json` marker (`config_not_owned`). A directory with the marker for another payload or device is refused unless you pass `--replace-recognized` and confirm; changed owned files, such as a runtime-written `settings.cfg`, are also refused until you confirm replacement. On confirmation the existing config files are pulled to `<bundle>/backup/<event>/<role>/` on the host before they are overwritten. Each replacement event gets its own directory, so an earlier backup is never overwritten.
 
 A repeated apply against a completed installation with the same payload is safe: identical files are left untouched with their exact bytes, and the report counts them as skipped. `--verify-only` re-checks the payload and the complete config marker and hashes without pushing anything.
 
@@ -166,12 +166,14 @@ The marker schema is `tom-install-1` and records:
 - install id
 - payload digest
 - identity digest
-- state: `incomplete` or `complete`
+- state: `incomplete`, `replacing`, or `complete`
 
 Rules:
 
 - A pre-existing non-empty directory without this marker is refused.
 - A directory with a marker for a different payload is a recognized installation. It is refused unless you pass `--replace-recognized` and confirm the replacement.
+- A confirmed replacement records the acknowledgement in the bundle journal and rewrites the marker to state `replacing` before deleting anything. The marker stays on the device until the new installation is complete, so an interrupted replacement is still clearly owned.
+- A plain rerun finishes an interrupted replacement that the journal proves was already confirmed. A different, later replacement still needs `--replace-recognized` and a new confirmation.
 - The tool never deletes outside the selected scoped target. A confirmed replacement touches only that target's contents; it never deletes saves or unrelated data.
 - A recognized replacement is explicit. It is not inferred from a matching folder name.
 
@@ -208,15 +210,20 @@ Each batch moves through `planned`, then `pushed` (adb exited 0), then `verified
 
 Cancellation with Ctrl+C leaves the current batch un-verified and the journal consistent. Rerun the same command to resume.
 
-### Interrupted marker writes and failed replacement
+### Interrupted marker writes and replacement recovery
 
-Two ownership-marker windows fail closed instead of resuming, and an interrupted confirmed replacement cannot be resumed at all. These are documented recovery cases, not silent retries.
+Both markers are written as `<marker>.tom-part` and then renamed. If the connection drops between those steps, the directory is left holding only the temp file. The next run may claim that directory only when all of these hold:
 
-- **F1, config marker.** The first config-marker write creates `.tom-config.json.tom-part` and then renames it. If the deploy stops between those steps, the config directory contains only that temp file. The next run refuses with `config_not_owned` before any write.
-- **F1b, install marker.** The same window exists for `.tom-install.json.tom-part`. The next run refuses with `target_not_owned`.
-- **F2, confirmed replacement.** A confirmed `--replace-recognized` replacement removes the old marker and then deletes the target entries. If it is interrupted in that window, the marker is already gone, part of the old payload may remain, and a rerun, including `--verify-only`, refuses with `target_not_owned`. The old installation is no longer tool-owned and is not restored.
+- the temp file is a valid marker with this tool's schema;
+- its payload digest and device identity digest match the selected bundle and device;
+- its install id and creation time match the durable claim in the bundle journal (the config marker uses the recorded config claim);
+- it is the only entry in the directory.
 
-The journal does not make these windows resumable. Safe recovery is to deploy to a new scoped target directory, which also gives you a new sibling config directory. Do not delete the target or config directory wholesale, and do not reuse an unmarked directory. For F1 and F1b only, if you have confirmed that the directory contains nothing except the tool's own `<marker>.tom-part` file, removing that single temp file with your own tools is the only narrower alternative. For F2, use a new target; never remove unrelated files to force ownership.
+A malformed, foreign, unjournalled or extra-entry temp marker fails closed (`target_marker_invalid`, `target_not_owned` or `config_not_owned`) and nothing is changed. A file named like this tool's marker is never treated as ownership evidence by itself.
+
+A confirmed replacement records the intent in the journal before any mutation and rewrites the target marker to `replacing` before deleting old entries. The marker remains until the new payload is complete. If the connection drops during deletion or any later step, rerun the same command; the recorded acknowledgement lets the rerun finish without a new prompt. Before deleting anything, the tool re-reads the marker and revalidates its install id, payload, target and device identity against the journal.
+
+Recovery fails closed when the journal is missing or no longer matches the payload, target or identity, or when a `replacing` marker has no matching journal claim. In that case choose a new scoped target directory. Do not delete an unmarked directory or unrelated files to force ownership.
 
 ## Verification levels
 
@@ -265,12 +272,13 @@ The launcher setup is in [launcher](launcher.md).
 | Deploy cancelled with Ctrl+C | Rerun the same command. The current batch is redone; verified batches are kept. |
 | Pre-existing non-empty target without a marker | Refused. Choose a new target or move the unrelated data yourself. |
 | Pre-existing non-empty config directory without `.tom-config.json` | Refused before any write. Choose a new target (and therefore a new sibling config directory) or move the unrelated data yourself. |
-| Config directory contains changed or runtime-written files | Refused unless you pass `--replace-recognized` and confirm. The existing files are pulled to the bundle's `backup/` directory first. |
+| Config directory contains changed or runtime-written files | Refused unless you pass `--replace-recognized` and confirm. The existing files are pulled to that replacement event's `<bundle>/backup/<event>/` directory first; earlier backups are kept. |
 | Recognized installation with a different payload | Refused unless you pass `--replace-recognized` and confirm. |
 | New build with a new payload digest | The old journal and marker do not match. Deploy the new build to a new scoped target, or use the explicit recognized-replacement path for both the target and config directory. |
-| Rerun refuses `config_not_owned` and the config directory contains only `.tom-config.json.tom-part` | This is the F1 marker window; the journal cannot resume it. Deploy to a new scoped target (and its new sibling config directory), or, after confirming nothing else is present, remove only that temp file and rerun. |
-| Rerun refuses `target_not_owned` and the target contains only `.tom-install.json.tom-part` | This is the F1b marker window; the journal cannot resume it. Use a new scoped target, or remove only that temp file after confirming nothing else is present. |
-| An interrupted confirmed replacement reruns as `target_not_owned`, including `--verify-only` | This is F2. The confirmed replacement already removed the old marker and may have removed part of the old payload, so do not force ownership or pass `--replace-recognized` again expecting a resume. Deploy to a new scoped target. The launcher config and saves are untouched. |
+| Rerun refuses `config_not_owned` and the config directory contains only `.tom-config.json.tom-part` | Rerun the same command. If the temp marker and the bundle journal claim match, the run claims it and continues; otherwise it fails closed. Do not delete unrelated files. |
+| Rerun refuses `target_not_owned` and the target contains only `.tom-install.json.tom-part` | Rerun the same command. A matching temp marker and journal claim are claimed automatically; a malformed, foreign or extra-entry directory is refused. |
+| A confirmed replacement was interrupted | Rerun the same command, with or without `--replace-recognized`. The `replacing` marker and the journal's recorded acknowledgement let the run finish. If the journal no longer matches, it fails closed; choose a new scoped target. |
+| An interrupted replacement refuses `replacement_incomplete` | The journal cannot prove the earlier acknowledgement. Do not force ownership. Pass `--replace-recognized` and confirm to finish it explicitly, or choose a new scoped target. |
 | Phone identity cannot be read | Refused with `identity_serialno_unreadable`. Do not proceed on a guessed identity. |
 
 ## Safety boundaries

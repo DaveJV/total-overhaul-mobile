@@ -24,6 +24,9 @@ Source baseline: `3338808dae97beb6013d84379da5e11d81d4f0f9`.
 - Atlas override evidence and the assembly gate reject missing or inconsistent provenance.
 - Transport failures report JSON errors without a traceback, cancelled deploys exit nonzero, and a configured transport is enforced against the selected route.
 - Marker readback uses `adb exec-out` so Windows adb does not rewrite LF to CRLF and break exact marker comparison.
+- An interrupted first install or config marker write now resumes from a validated `<marker>.tom-part` plus the durable local journal claim. Malformed, foreign, unjournalled or extra-entry temp markers fail closed instead of being adopted by filename.
+- A confirmed replacement persists its intent in the journal and keeps the ownership marker in a `replacing` state until the new payload is complete, so a drop during deletion or finalization can be resumed by rerunning the same command. The marker, payload, target and device identity are revalidated before deletion.
+- Config backups from different replacement events no longer overwrite each other; each event has its own `<bundle>/backup/<event>/` directory.
 
 ### Verified
 
@@ -34,7 +37,7 @@ Source baseline: `3338808dae97beb6013d84379da5e11d81d4f0f9`.
 
 - The reference 54.110 GiB payload transfer was only partially hash-verified; the full readback was cancelled.
 - The WSA session did not launch OpenMW, so its runtime remains unverified.
-- Interrupted marker writes (F1, F1b) and an interrupted confirmed replacement (F2) fail closed and cannot resume; recovery is documented in [deploy](docs/user/deploy.md#interrupted-marker-writes-and-failed-replacement).
+- Interrupted marker writes and an interrupted confirmed replacement resume only while the bundle journal matches the payload, target and device identity. If that journal is missing or stale, those windows fail closed and require a new scoped target. See [deploy](docs/user/deploy.md#interrupted-marker-writes-and-replacement-recovery).
 - Other devices, engine builds, USB performance, water/view tuning, broad quest/Lua/audio coverage, and visual quality remain unverified.
 
 Full scope and evidence: [reference results and limitations](docs/user/limitations.md).

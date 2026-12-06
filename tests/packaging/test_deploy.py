@@ -24,7 +24,16 @@ from transfer_fixtures import (
 )
 
 from total_overhaul_mobile.packaging.adb import host_argv_length
-from total_overhaul_mobile.packaging.deploy import DeployReport, DeploySettings, journal_path, run_deploy
+from total_overhaul_mobile.packaging.deploy import (
+    CONFIG_MARKER_NAME,
+    MARKER_NAME,
+    ConfigMarker,
+    DeployReport,
+    DeploySettings,
+    InstallMarker,
+    journal_path,
+    run_deploy,
+)
 from total_overhaul_mobile.packaging.transferplan import load_transfer_plan
 from total_overhaul_mobile.packaging.transport import TransportError, TransferRefused
 
@@ -506,6 +515,434 @@ class DeployTests(unittest.TestCase):
         with self.assertRaises(TransferRefused) as context:
             harness.deploy(verify_only=True)
         self.assertIn(context.exception.code, {"journal_missing"})
+
+
+class RecoveryTests(unittest.TestCase):
+    """Fault-injection regressions for marker writes and replacement (F1/F2)."""
+
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+
+    def tearDown(self) -> None:
+        self._temp.cleanup()
+
+    def harness(self, files=None) -> Harness:
+        return Harness(self.root, sample_files(3) if files is None else files)
+
+    def configs(self):
+        return [
+            aux_config(self.root / "config", "openmw.cfg"),
+            aux_config(self.root / "config", "settings.cfg"),
+        ]
+
+    def install_with_config(self):
+        files = {
+            "Data Files/a.bin": b"a" * 100,
+            "mod-0001/b.bin": b"b" * 100,
+        }
+        harness = self.harness(files)
+        configs = self.configs()
+        report = harness.deploy(config_files=configs, config_root=CONFIG_ROOT)
+        self.assertTrue(report.transfer_complete)
+        return harness, configs
+
+    def advance(
+        self, harness: Harness, relative: str, data: bytes, *, drop: tuple[str, ...] = ()
+    ) -> None:
+        changed = dict(harness.files)
+        changed[relative] = data
+        for removed in drop:
+            changed.pop(removed, None)
+        harness.files = changed
+        write_payload(harness.payload, changed)
+        write_final_manifest(harness.manifest, changed)
+        harness.plan = load_transfer_plan(harness.manifest, harness.payload)
+
+    def backups(self, harness: Harness, name: str) -> list[Path]:
+        root = harness.artifacts / "backup"
+        return sorted(root.rglob(name)) if root.is_dir() else []
+
+    def test_interrupted_first_install_marker_temp_resumes(self) -> None:
+        harness = self.harness()
+        temp = f"{TARGET_ROOT}/{MARKER_NAME}.tom-part"
+        real = f"{TARGET_ROOT}/{MARKER_NAME}"
+        harness.device.update(shell_fail_on=f"mv {temp} {real}")
+        with self.assertRaises(TransportError):
+            harness.deploy()
+        files = harness.device_files()
+        self.assertIn(temp, files)
+        self.assertNotIn(real, files)
+        harness.device.update(shell_fail_on=None)
+        report = harness.deploy()
+        self.assertTrue(report.transfer_complete)
+        files = harness.device_files()
+        self.assertNotIn(temp, files)
+        self.assertEqual(harness.marker()["state"], "complete")
+        self.assertTrue(harness.deploy(verify_only=True).transfer_complete)
+
+    def test_interrupted_first_config_marker_temp_resumes(self) -> None:
+        harness = self.harness({"Data Files/data.bin": b"payload"})
+        configs = self.configs()
+        temp = f"{CONFIG_ROOT}/{CONFIG_MARKER_NAME}.tom-part"
+        real = f"{CONFIG_ROOT}/{CONFIG_MARKER_NAME}"
+        harness.device.update(shell_fail_on=f"mv {temp} {real}")
+        with self.assertRaises(TransportError):
+            harness.deploy(config_files=configs, config_root=CONFIG_ROOT)
+        files = harness.device_files()
+        self.assertEqual(sorted(path for path in files if path.startswith(CONFIG_ROOT)), [temp])
+        self.assertEqual(harness.marker()["state"], "incomplete")
+        harness.device.update(shell_fail_on=None)
+        report = harness.deploy(config_files=configs, config_root=CONFIG_ROOT)
+        self.assertTrue(report.transfer_complete)
+        files = harness.device_files()
+        self.assertNotIn(temp, files)
+        self.assertIn(f"{CONFIG_ROOT}/settings.cfg", files)
+        self.assertTrue(
+            harness.deploy(
+                config_files=configs, config_root=CONFIG_ROOT, verify_only=True
+            ).transfer_complete
+        )
+
+    def test_foreign_temp_markers_and_extra_files_fail_closed(self) -> None:
+        harness = self.harness()
+        temp = f"{TARGET_ROOT}/{MARKER_NAME}.tom-part"
+        real = f"{TARGET_ROOT}/{MARKER_NAME}"
+        harness.tamper(temp, b"not a marker")
+        before = harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy()
+        self.assertEqual(context.exception.code, "target_not_owned")
+        self.assertEqual(harness.device_files(), before)
+
+        # A schema-valid marker with no local journal claim is not ownership.
+        marker = InstallMarker(
+            install_id="0" * 32,
+            payload_digest=harness.plan.payload_digest,
+            identity_digest=identity_for().digest,
+            state="incomplete",
+            created_at="2026-01-01T00:00:00+00:00",
+            updated_at="2026-01-01T00:00:00+00:00",
+        )
+        harness.tamper(temp, marker.to_bytes())
+        before = harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy()
+        self.assertEqual(context.exception.code, "target_not_owned")
+        self.assertEqual(harness.device_files(), before)
+
+        # Extra files next to a temp marker are always unowned.
+        harness.tamper(f"{TARGET_ROOT}/other.bin", b"x")
+        before = harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy()
+        self.assertEqual(context.exception.code, "target_not_owned")
+        self.assertEqual(harness.device_files(), before)
+
+        # Config: malformed, unclaimed and extra-entry temp markers.
+        config_harness = self.harness({"Data Files/data.bin": b"payload"})
+        configs = self.configs()
+        config_temp = f"{CONFIG_ROOT}/{CONFIG_MARKER_NAME}.tom-part"
+        config_harness.tamper(config_temp, b"{}")
+        before = config_harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            config_harness.deploy(config_files=configs, config_root=CONFIG_ROOT)
+        self.assertEqual(context.exception.code, "config_not_owned")
+        self.assertEqual(config_harness.device_files(), before)
+
+        config_marker = ConfigMarker(
+            payload_digest=config_harness.plan.payload_digest,
+            identity_digest=identity_for().digest,
+            state="incomplete",
+            created_at="2026-01-01T00:00:00+00:00",
+            updated_at="2026-01-01T00:00:00+00:00",
+        )
+        config_harness.tamper(config_temp, config_marker.to_bytes())
+        before = config_harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            config_harness.deploy(config_files=configs, config_root=CONFIG_ROOT)
+        self.assertEqual(context.exception.code, "config_not_owned")
+        self.assertEqual(config_harness.device_files(), before)
+
+        config_harness.tamper(f"{CONFIG_ROOT}/user.cfg", b"user")
+        before = config_harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            config_harness.deploy(config_files=configs, config_root=CONFIG_ROOT)
+        self.assertEqual(context.exception.code, "config_not_owned")
+        self.assertEqual(config_harness.device_files(), before)
+
+    def test_temp_marker_must_match_the_local_journal_claim(self) -> None:
+        harness = self.harness()
+        temp = f"{TARGET_ROOT}/{MARKER_NAME}.tom-part"
+        real = f"{TARGET_ROOT}/{MARKER_NAME}"
+        harness.device.update(shell_fail_on=f"mv {temp} {real}")
+        with self.assertRaises(TransportError):
+            harness.deploy()
+        original = harness.device_files()[temp]
+        harness.device.update(shell_fail_on=None)
+        harness.tamper(temp, b"{not json")
+        before = harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy()
+        self.assertEqual(context.exception.code, "target_marker_invalid")
+        self.assertEqual(harness.device_files(), before)
+        forged = json.loads(original)
+        forged["payload_digest"] = "0" * 64
+        harness.tamper(temp, json.dumps(forged).encode("utf-8"))
+        before = harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy()
+        self.assertEqual(context.exception.code, "target_not_owned")
+        self.assertEqual(harness.device_files(), before)
+
+        config_harness = self.harness({"Data Files/data.bin": b"payload"})
+        configs = self.configs()
+        config_temp = f"{CONFIG_ROOT}/{CONFIG_MARKER_NAME}.tom-part"
+        config_real = f"{CONFIG_ROOT}/{CONFIG_MARKER_NAME}"
+        config_harness.device.update(shell_fail_on=f"mv {config_temp} {config_real}")
+        with self.assertRaises(TransportError):
+            config_harness.deploy(config_files=configs, config_root=CONFIG_ROOT)
+        original = config_harness.device_files()[config_temp]
+        config_harness.device.update(shell_fail_on=None)
+        config_harness.tamper(config_temp, b"{not json")
+        before = config_harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            config_harness.deploy(config_files=configs, config_root=CONFIG_ROOT)
+        self.assertEqual(context.exception.code, "config_marker_invalid")
+        self.assertEqual(config_harness.device_files(), before)
+        forged = json.loads(original)
+        forged["created_at"] = "2026-01-01T00:00:00+00:00"
+        config_harness.tamper(config_temp, json.dumps(forged).encode("utf-8"))
+        before = config_harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            config_harness.deploy(config_files=configs, config_root=CONFIG_ROOT)
+        self.assertEqual(context.exception.code, "config_not_owned")
+        self.assertEqual(config_harness.device_files(), before)
+
+    def test_replacing_marker_without_journal_needs_explicit_confirmation(self) -> None:
+        harness = self.harness()
+        marker = InstallMarker(
+            install_id="a" * 32,
+            payload_digest=harness.plan.payload_digest,
+            identity_digest=identity_for().digest,
+            state="replacing",
+            created_at="2026-01-01T00:00:00+00:00",
+            updated_at="2026-01-01T00:00:00+00:00",
+        )
+        harness.tamper(f"{TARGET_ROOT}/{MARKER_NAME}", marker.to_bytes())
+        harness.tamper(f"{TARGET_ROOT}/old.bin", b"old")
+        before = harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy()
+        self.assertEqual(context.exception.code, "replacement_incomplete")
+        self.assertEqual(harness.device_files(), before)
+        report = harness.deploy(replace_recognized=True, confirm=lambda _: True)
+        self.assertTrue(report.transfer_complete)
+        self.assertNotIn(f"{TARGET_ROOT}/old.bin", harness.device_files())
+        self.assertEqual(harness.marker()["state"], "complete")
+
+    def test_interrupted_confirmed_replacement_resumes_without_new_prompt(self) -> None:
+        harness, configs = self.install_with_config()
+        launcher = {
+            f"{GAME_ROOT}/Android/data/com.ast.openmw/files/OpenMW/config/openmw.cfg": b"user-cfg",
+            f"{GAME_ROOT}/saves/save.ess": b"save-data",
+            f"{GAME_ROOT}/other-mod/file.bin": b"unrelated",
+        }
+        for path, data in launcher.items():
+            harness.tamper(path, data)
+        runtime = b"[Video]\nresolution x = 999\n"
+        harness.tamper(f"{CONFIG_ROOT}/settings.cfg", runtime)
+        self.advance(
+            harness, "Data Files/new.bin", b"new", drop=("mod-0001/b.bin",)
+        )
+        harness.device.update(shell_fail_on="rm -rf ")
+        with self.assertRaises(TransportError):
+            harness.deploy(
+                config_files=configs,
+                config_root=CONFIG_ROOT,
+                replace_recognized=True,
+                confirm=lambda _: True,
+            )
+        files = harness.device_files()
+        marker = json.loads(files[f"{TARGET_ROOT}/{MARKER_NAME}"])
+        self.assertEqual(marker["state"], "replacing")
+        self.assertEqual(marker["payload_digest"], harness.plan.payload_digest)
+        self.assertIn(f"{TARGET_ROOT}/mod-0001/b.bin", files)
+
+        harness.device.update(shell_fail_on=None)
+        prompts: list[str] = []
+        report = harness.deploy(
+            config_files=configs,
+            config_root=CONFIG_ROOT,
+            confirm=lambda message: prompts.append(message) or False,
+        )
+        self.assertTrue(report.transfer_complete)
+        self.assertEqual(prompts, [])
+        files = harness.device_files()
+        self.assertEqual(harness.marker()["state"], "complete")
+        self.assertIn(f"{TARGET_ROOT}/Data Files/new.bin", files)
+        self.assertNotIn(f"{TARGET_ROOT}/mod-0001/b.bin", files)
+        self.assertNotIn(f"{TARGET_ROOT}/{MARKER_NAME}.tom-part", files)
+        self.assertNotIn(f"{CONFIG_ROOT}/{CONFIG_MARKER_NAME}.tom-part", files)
+        backed_up = self.backups(harness, "settings.cfg")
+        self.assertTrue(any(path.read_bytes() == runtime for path in backed_up))
+        for path, data in launcher.items():
+            self.assertEqual(files[path], data)
+        self.assertTrue(
+            harness.deploy(
+                config_files=configs, config_root=CONFIG_ROOT, verify_only=True
+            ).transfer_complete
+        )
+
+    def test_interrupted_replacement_marker_write_resumes(self) -> None:
+        harness, configs = self.install_with_config()
+        self.tamper_runtime(harness)
+        self.advance(harness, "Data Files/new.bin", b"new")
+        temp = f"{TARGET_ROOT}/{MARKER_NAME}.tom-part"
+        real = f"{TARGET_ROOT}/{MARKER_NAME}"
+        harness.device.update(shell_fail_on=f"mv {temp} {real}")
+        with self.assertRaises(TransportError):
+            harness.deploy(
+                config_files=configs,
+                config_root=CONFIG_ROOT,
+                replace_recognized=True,
+                confirm=lambda _: True,
+            )
+        files = harness.device_files()
+        self.assertEqual(json.loads(files[real])["state"], "complete")
+        harness.device.update(shell_fail_on=None)
+        prompts: list[str] = []
+        report = harness.deploy(
+            config_files=configs,
+            config_root=CONFIG_ROOT,
+            confirm=lambda message: prompts.append(message) or False,
+        )
+        self.assertTrue(report.transfer_complete)
+        self.assertEqual(prompts, [])
+        self.assertEqual(harness.marker()["state"], "complete")
+        self.assertIn(f"{TARGET_ROOT}/Data Files/new.bin", harness.device_files())
+        self.assertTrue(
+            harness.deploy(
+                config_files=configs, config_root=CONFIG_ROOT, verify_only=True
+            ).transfer_complete
+        )
+
+    def tamper_runtime(self, harness: Harness) -> None:
+        harness.tamper(f"{CONFIG_ROOT}/settings.cfg", b"[Video]\nresolution x = 999\n")
+
+    def test_declined_replacement_is_byte_identical(self) -> None:
+        harness, configs = self.install_with_config()
+        self.tamper_runtime(harness)
+        self.advance(harness, "Data Files/new.bin", b"new")
+        before = harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy(
+                config_files=configs,
+                config_root=CONFIG_ROOT,
+                replace_recognized=True,
+                confirm=lambda _: False,
+            )
+        self.assertEqual(context.exception.code, "replace_not_confirmed")
+        self.assertEqual(harness.device_files(), before)
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy(config_files=configs, config_root=CONFIG_ROOT)
+        self.assertEqual(context.exception.code, "recognized_installation")
+        self.assertEqual(harness.device_files(), before)
+
+    def test_config_accepted_but_target_declined_leaves_no_intent(self) -> None:
+        harness, configs = self.install_with_config()
+        self.tamper_runtime(harness)
+        self.advance(harness, "Data Files/new.bin", b"new")
+        before = harness.device_files()
+        prompts: list[str] = []
+
+        def confirm(message: str) -> bool:
+            prompts.append(message)
+            return len(prompts) == 1  # accept config, decline the target
+
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy(
+                config_files=configs,
+                config_root=CONFIG_ROOT,
+                replace_recognized=True,
+                confirm=confirm,
+            )
+        self.assertEqual(context.exception.code, "replace_not_confirmed")
+        self.assertEqual(len(prompts), 2)
+        self.assertEqual(harness.device_files(), before)
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy(config_files=configs, config_root=CONFIG_ROOT)
+        self.assertEqual(context.exception.code, "recognized_installation")
+        self.assertEqual(harness.device_files(), before)
+
+    def test_every_config_backup_is_preserved(self) -> None:
+        harness, configs = self.install_with_config()
+        first = b"[Video]\nresolution x = 111\n"
+        harness.tamper(f"{CONFIG_ROOT}/settings.cfg", first)
+        self.advance(harness, "Data Files/new.bin", b"new")
+        replacement = harness.deploy(
+            config_files=configs,
+            config_root=CONFIG_ROOT,
+            replace_recognized=True,
+            confirm=lambda _: True,
+        )
+        self.assertTrue(replacement.transfer_complete)
+        backups_one = self.backups(harness, "settings.cfg")
+        self.assertTrue(any(path.read_bytes() == first for path in backups_one))
+
+        second = b"[Video]\nresolution x = 222\n"
+        harness.tamper(f"{CONFIG_ROOT}/settings.cfg", second)
+        reapply = harness.deploy(
+            config_files=configs,
+            config_root=CONFIG_ROOT,
+            replace_recognized=True,
+            confirm=lambda _: True,
+        )
+        self.assertTrue(reapply.transfer_complete)
+        backups_two = self.backups(harness, "settings.cfg")
+        self.assertGreater(len(backups_two), len(backups_one))
+        self.assertTrue(any(path.read_bytes() == first for path in backups_two))
+        self.assertTrue(any(path.read_bytes() == second for path in backups_two))
+        self.assertNotEqual(
+            next(path for path in backups_two if path.read_bytes() == first),
+            next(path for path in backups_two if path.read_bytes() == second),
+        )
+
+    def test_completed_replacement_does_not_authorize_a_later_one(self) -> None:
+        harness, configs = self.install_with_config()
+        self.tamper_runtime(harness)
+        self.advance(harness, "Data Files/new.bin", b"new")
+        first = harness.deploy(
+            config_files=configs,
+            config_root=CONFIG_ROOT,
+            replace_recognized=True,
+            confirm=lambda _: True,
+        )
+        self.assertTrue(first.transfer_complete)
+        self.advance(harness, "Data Files/newer.bin", b"newer")
+        before = harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy(config_files=configs, config_root=CONFIG_ROOT)
+        self.assertEqual(context.exception.code, "recognized_installation")
+        self.assertEqual(harness.device_files(), before)
+
+    def test_runtime_config_change_after_completion_requires_confirmation(self) -> None:
+        harness, configs = self.install_with_config()
+        self.tamper_runtime(harness)
+        before = harness.device_files()
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy(config_files=configs, config_root=CONFIG_ROOT)
+        self.assertEqual(context.exception.code, "config_modified")
+        self.assertEqual(harness.device_files(), before)
+        with self.assertRaises(TransferRefused) as context:
+            harness.deploy(
+                config_files=configs,
+                config_root=CONFIG_ROOT,
+                replace_recognized=True,
+                confirm=lambda _: False,
+            )
+        self.assertEqual(context.exception.code, "replace_not_confirmed")
+        self.assertEqual(harness.device_files(), before)
 
 
 if __name__ == "__main__":
