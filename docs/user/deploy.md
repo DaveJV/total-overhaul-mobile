@@ -2,7 +2,7 @@
 
 USB and wireless are first-class, equally supported routes through the same implementation. Features are not disabled or ranked by route. The route label changes in reports; the deployment behavior does not.
 
-This equality is a code and synthetic-test claim. No device has been transferred through the new ADB backend during development. The reference result predates the new backend, and its transfer route is not recorded in the repository evidence. Unless a separate read-only device smoke is recorded, release notes must say the real backend has only been tested against a fake ADB fixture. See [limitations](limitations.md).
+The two routes share one implementation and pass the same synthetic parity suite. The real ADB backend has additionally completed a loopback session, using the test-only `--wsa-test-identity` path, against a Windows Subsystem for Android guest: a fresh synthetic transfer of 5 files and 41,251 bytes, a resumed apply after a Windows `adb shell` CRLF marker-readback failure (readback now uses `adb exec-out`), verify-only, a disconnect/reconnect that kept the same identity digest and journal, a no-write re-apply, and a full SHA-256 readback. That session did not launch OpenMW, so runtime was not verified. The reference full-overhaul run predates the new backend, and its transfer route is not recorded in the repository evidence. See [limitations](limitations.md).
 
 ## What is the same on both routes
 
@@ -33,7 +33,7 @@ tom deploy --bundle <bundle-dir> --config <total-overhaul-mobile.toml> --serial 
 tom deploy --bundle <bundle-dir> --config <total-overhaul-mobile.toml> --serial <adb-serial-or-host:port> --apply
 ```
 
-Without `--apply` or `--dry-run`, only the local bundle is checked and no device is contacted. `--dry-run` discovers and selects the device, reads identity and free space, and performs the rest of preflight, but writes nothing. `--apply` transfers. `--verify-only` re-checks an existing journal without pushing. `--serial` is always explicit; there is no default device. `--adb` accepts the adb command tokens, defaulting to `adb`.
+Without `--apply`, `--dry-run`, or `--verify-only`, only the local bundle is checked and no device is contacted. `--dry-run` discovers and selects the device, reads identity and free space, and performs the rest of preflight, but writes nothing. `--apply` transfers. `--verify-only` re-checks an existing journal without pushing. `--serial` is always explicit; there is no default device. `--adb` accepts the adb command tokens, defaulting to `adb`.
 
 The deploy options are:
 
@@ -69,7 +69,7 @@ In this layout the launcher user-files root, including `resources/vfs-mw`, is re
 
 Planning refuses a config directory that is nested in, equal to, or a parent of the payload target (`config_target_overlap`). A pre-existing config directory is refused unless it contains this tool's `.tom-config.json` marker (`config_not_owned`). A directory with the marker for another payload or device is refused unless you pass `--replace-recognized` and confirm; changed owned files, such as a runtime-written `settings.cfg`, are also refused until you confirm replacement. On confirmation the existing config files are pulled to `<bundle>/backup/` on the host before they are overwritten.
 
-Repeated apply is safe. Identical config files are left untouched with their exact bytes. `--verify-only` re-checks the payload and the complete config marker and hashes without pushing anything.
+A repeated apply against a completed installation with the same payload is safe: identical files are left untouched with their exact bytes, and the report counts them as skipped. `--verify-only` re-checks the payload and the complete config marker and hashes without pushing anything.
 
 ## Authorize USB debugging
 
@@ -124,7 +124,7 @@ The adb serial and `transport_id` are routing values. Within a session the tool 
 
 If the selected route drops, the tool stops. Resume needs an explicit re-selection. Any route to the same identity is acceptable, but the tool never switches routes silently.
 
-Device identity is read through the shell from `ro.serialno`, `ro.build.fingerprint`, and `ro.product.model`, then reduced to a digest. If `ro.serialno` is unreadable, the tool refuses rather than guessing. The exact fallback when a device cannot expose a stable identity is an owner decision recorded by the integrator.
+Device identity is read through the shell from `ro.serialno`, `ro.build.fingerprint`, and `ro.product.model`, then reduced to a digest. If `ro.serialno` is unreadable, the tool refuses with `identity_serialno_unreadable` rather than guessing; there is no general fallback. The only exception is the explicit, test-only WSA path described below.
 
 ## WSA test identity (test-only, opt-in)
 
@@ -172,8 +172,7 @@ Rules:
 
 - A pre-existing non-empty directory without this marker is refused.
 - A directory with a marker for a different payload is a recognized installation. It is refused unless you pass `--replace-recognized` and confirm the replacement.
-- The tool never deletes outside its own incomplete target.
-- The tool never touches saves or unrelated data.
+- The tool never deletes outside the selected scoped target. A confirmed replacement touches only that target's contents; it never deletes saves or unrelated data.
 - A recognized replacement is explicit. It is not inferred from a matching folder name.
 
 The config directory has the same ownership model with a separate marker:
@@ -196,7 +195,7 @@ Batches are bounded by file count, bytes, and the encoded length of the command 
 The journal lives at:
 
 ```text
-<out>/transfer/<sha256(payload_digest|target|identity_digest)[:16]>/journal.json
+<bundle>/transfer/<sha256(payload_digest|target|identity_digest)[:16]>/journal.json
 ```
 
 Each batch moves through `planned`, then `pushed` (adb exited 0), then `verified` (the listed sizes match). On resume:
@@ -208,6 +207,16 @@ Each batch moves through `planned`, then `pushed` (adb exited 0), then `verified
 - Previously verified batches are not re-pushed.
 
 Cancellation with Ctrl+C leaves the current batch un-verified and the journal consistent. Rerun the same command to resume.
+
+### Interrupted marker writes and failed replacement
+
+Two ownership-marker windows fail closed instead of resuming, and an interrupted confirmed replacement cannot be resumed at all. These are documented recovery cases, not silent retries.
+
+- **F1, config marker.** The first config-marker write creates `.tom-config.json.tom-part` and then renames it. If the deploy stops between those steps, the config directory contains only that temp file. The next run refuses with `config_not_owned` before any write.
+- **F1b, install marker.** The same window exists for `.tom-install.json.tom-part`. The next run refuses with `target_not_owned`.
+- **F2, confirmed replacement.** A confirmed `--replace-recognized` replacement removes the old marker and then deletes the target entries. If it is interrupted in that window, the marker is already gone, part of the old payload may remain, and a rerun, including `--verify-only`, refuses with `target_not_owned`. The old installation is no longer tool-owned and is not restored.
+
+The journal does not make these windows resumable. Safe recovery is to deploy to a new scoped target directory, which also gives you a new sibling config directory. Do not delete the target or config directory wholesale, and do not reuse an unmarked directory. For F1 and F1b only, if you have confirmed that the directory contains nothing except the tool's own `<marker>.tom-part` file, removing that single temp file with your own tools is the only narrower alternative. For F2, use a new target; never remove unrelated files to force ownership.
 
 ## Verification levels
 
@@ -239,7 +248,7 @@ After all batches verify, the tool writes the marker with state `complete` using
 - The payload digest.
 - The verification level achieved.
 - The exact game folder and command line for the launcher.
-- "Runtime not verified" as a separate field.
+- `runtime_verified: false` as a separate field.
 
 The launcher setup is in [launcher](launcher.md).
 
@@ -259,16 +268,19 @@ The launcher setup is in [launcher](launcher.md).
 | Config directory contains changed or runtime-written files | Refused unless you pass `--replace-recognized` and confirm. The existing files are pulled to the bundle's `backup/` directory first. |
 | Recognized installation with a different payload | Refused unless you pass `--replace-recognized` and confirm. |
 | New build with a new payload digest | The old journal and marker do not match. Deploy the new build to a new scoped target, or use the explicit recognized-replacement path for both the target and config directory. |
-| Phone identity cannot be read | Refused. Do not proceed on a guessed identity. |
+| Rerun refuses `config_not_owned` and the config directory contains only `.tom-config.json.tom-part` | This is the F1 marker window; the journal cannot resume it. Deploy to a new scoped target (and its new sibling config directory), or, after confirming nothing else is present, remove only that temp file and rerun. |
+| Rerun refuses `target_not_owned` and the target contains only `.tom-install.json.tom-part` | This is the F1b marker window; the journal cannot resume it. Use a new scoped target, or remove only that temp file after confirming nothing else is present. |
+| An interrupted confirmed replacement reruns as `target_not_owned`, including `--verify-only` | This is F2. The confirmed replacement already removed the old marker and may have removed part of the old payload, so do not force ownership or pass `--replace-recognized` again expecting a resume. Deploy to a new scoped target. The launcher config and saves are untouched. |
+| Phone identity cannot be read | Refused with `identity_serialno_unreadable`. Do not proceed on a guessed identity. |
 
 ## Safety boundaries
 
 - ADB is a transport, not permission to bypass Android storage controls.
-- The tool never deletes saves, unrelated folders, or data outside its own incomplete target.
+- The tool never deletes saves, unrelated folders, or data outside the selected scoped target. A confirmed replacement is the only path that removes a previous target's contents, and it requires explicit consent.
 - The tool never persists a pairing secret and never logs one.
 - The tool never auto-enables debugging, guesses a device, or switches routes silently.
 - Replacement of a recognized installation always needs explicit consent.
-- Do not run deployment tests against a real phone or real payload. Use fixtures and dispose of them.
+- Do not run deployment tests against a real payload or unrelated device data. Use fixtures and dispose of them.
 
 ## After deployment
 

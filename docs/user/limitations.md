@@ -8,12 +8,12 @@ This page separates what was actually observed from what is supported only by co
 |---|---|---|
 | Full overhaul on Galaxy S24 Ultra, Andiweli OpenMW 0.51.0-20, GL4ES | Reference result, user report | Startup about 2 minutes, smooth afterward |
 | Payload 54.110 GiB, 192,806 files, 1,241 layer directories, 679 content entries | Reference result | Assembly results kept outside the repository |
-| Transfer integrity of the reference payload | Partial only | Full SHA-256 readback was cancelled; do not describe the reference transfer as hash-verified |
-| Atlas override `tx_imperial_atlas1_n.dds`, 2012x16384 BC1 | Reproducible recipe in the repo; the applied path is exercised end to end through local assembly and the bundle with a synthetic fixture and stub encoder, not against real game data | Pinned encoder, independent BC1 decoded-pixel validation and an assembly gate on that evidence are implemented; reference output SHA-256 `33e7d424d1ac19675cebe3ef84494a79110bdb60f551d78b0b24d6275d27a1d5`, encoder SHA-256 `dcfdec10...eef06` |
+| Transfer integrity of the reference payload | Partial only | Full SHA-256 readback of the reference payload was cancelled; do not describe the reference transfer as hash-verified |
+| Real ADB backend, end to end | Verified on a Windows Subsystem for Android guest over loopback ADB, using the test-only `--wsa-test-identity` path | Synthetic fixture: 5 files, 41,251 bytes. Fresh apply, resume after a CRLF marker-readback failure, verify-only, disconnect/reconnect with the same identity and journal, no-write re-apply, and full SHA-256 readback (`verification_achieved=full`). No OpenMW launch in that session |
+| Wireless reconnect and journal reuse | Verified on the WSA loopback endpoint | `adb disconnect`/`adb connect` at `127.0.0.1:58526` changed the transport id but kept the scoped identity digest and journal; verify-only exited 0 against that journal. A reconnect that lands on a new `ip:port` is covered synthetically |
+| Atlas override `tx_imperial_atlas1_n.dds`, 2012x16384 BC1 | Reproducible recipe in the repo; the applied path is exercised end to end through local assembly and the bundle with a synthetic fixture and stub encoder, not against real game data | Pinned encoder, independent BC1 decoded-pixel validation and an assembly gate on that evidence are implemented; reference output SHA-256 `33e7d424d1ac19675cebe3ef84494a79110bdb60f551d78b0b24d6275d27a1d5`, encoder SHA-256 `dcfdec10244e02cf5037fba089c55fb7e1326b1c8181742d77d15fa5cb5eef06` |
 | Device maximum texture size 16384 | Assumed, not probed | The planner records it as assumed; the device probe does not record `GL_MAX_TEXTURE_SIZE` |
-| Real ADB transfer code against a device | Not exercised on a device | The real backend exists and the USB/wireless parity suite passes against the fake ADB fixture; no device transfer through it is recorded |
-| USB transport performance | Untested at runtime | The reference transfer route is not recorded in repository evidence |
-| Wireless resume across a reconnect with a new `ip:port` | Untested on a device; covered synthetically | Journals are keyed by device identity, and the fake ADB suite covers reconnect with a new address |
+| USB transport performance | Untested at runtime | The reference transfer route is not recorded in repository evidence; the verified loopback session used the wireless code path |
 | Other devices, other engine builds, water and view tuning, broad quest/Lua/audio coverage | Untested | No evidence |
 | A single build entry point | Implemented and installed | `tom build`, `tom stage`, `tom deploy`, `tom verify`, `tom clean`; the package is namespaced and does not shadow PyPI `packaging` |
 
@@ -29,16 +29,27 @@ It means one user-reported run on one device with one profile. It does not estab
 - Water quality, view distance, shadows, post-processing, thermal, or sustained frame-time behavior.
 - Broad quest, Lua, audio, or save/reload coverage.
 - That every asset transformed by the alpha is visually equivalent.
-- That a new automated transfer is safe on a real phone.
+- That a successful transfer, even with full SHA-256 readback, proves the game runs.
 
 ## Transfer and verification limits
 
 - The default verification level is `sizes`: exit status, exact path coverage, and sizes. It cannot detect same-size corruption. Only the opt-in `full` level hashes every file on the device.
-- The reference transfer was not fully hash-verified. Full SHA-256 readback was cancelled after partial verification. Say "partial verification", not "hash-verified".
+- The reference payload transfer was not fully hash-verified. Full SHA-256 readback was cancelled after partial verification. Say "partial verification", not "hash-verified".
+- The synthetic WSA transfer did complete a full SHA-256 readback (`verification_achieved=full`) for its 5 files. That result belongs to the fixture; it does not change the reference payload's partial status.
 - Critical generated files and the installation marker are always pulled back to the host and hashed, even at the default level.
 - A successful transfer, including a successful full hash, does not prove the game starts, loads every plugin, renders correctly, or remains stable.
 - Report transfer completion, verification level, and runtime status as three separate fields.
 - Manual transfer has no automated journal and no on-device readback. You must perform your own coverage and size check, and optionally your own SHA-256 check.
+
+## Fail-closed marker and replacement windows
+
+Three ownership windows fail closed rather than resume. All were found by fault injection; none loses save data or launcher files.
+
+- **F1.** Stopping between writing `.tom-config.json.tom-part` and renaming it leaves a config directory whose only entry is that temp file. Every rerun refuses `config_not_owned`.
+- **F1b.** The same window for `.tom-install.json.tom-part` refuses `target_not_owned`.
+- **F2.** An interrupted confirmed `--replace-recognized` replacement removes the old target marker and then deletes the target entries. A rerun, including `--verify-only`, then refuses `target_not_owned`; the old installation is no longer tool-owned and is not restored.
+
+The journal does not cover these windows. Recover by deploying to a new scoped target and its new sibling config directory. Do not delete either directory wholesale. For F1 and F1b only, if a directory contains nothing except this tool's `<marker>.tom-part` file, you may remove that single file and retry. See [deploy recovery](deploy.md#interrupted-marker-writes-and-failed-replacement).
 
 ## Atlas limits and evidence gap
 
@@ -95,20 +106,19 @@ The assembly gate accepts an override only when it declares the pinned-resample 
 
 The alpha acceptance suite is specified to cover source immutability, stage-key invalidation and resume, frozen-manifest changes, assembly exactness, config precedence, path policy, atlas candidate selection and validation, acceptance of an applied atlas through assembly and the bundle, rejection of missing or inconsistent override evidence, USB/wireless parity, device selection failures, same-identity duplicate routes, wireless reconnect with a new address, identity mismatch, disconnect recovery, same-size partial files, stale journals, insufficient local and device space, argv limits with Unicode paths, default versus full verification, cancellation, and the absence of pairing secrets in argv, logs, and journals.
 
-The acceptance suite uses synthetic fixtures and a fake ADB. It does not prove real device behavior, real USB or wireless performance, Android storage quirks, the pinned app's runtime behavior, or visual quality.
+The acceptance suite uses synthetic fixtures and a fake ADB. The WSA loopback session adds real adb transport evidence for one guest image and one synthetic fixture. Neither proves USB or wireless performance on another device, another storage stack, the pinned app's runtime behavior, or visual quality.
 
 ## Release-note wording
 
 Use this split exactly:
 
 - "USB and wireless use one implementation and pass the same synthetic parity suite."
-- "No device has been transferred through the new ADB backend during development; it has been exercised against a fake ADB fixture."
-- If a read-only device smoke is later performed, name the exact build, route, and probes (`discover`, `select`, `identity`, free space, toolbox). Do not describe a read-only probe as a transfer.
+- "The real ADB backend completed a loopback session against a Windows Subsystem for Android guest using the test-only `--wsa-test-identity` path: a synthetic 5-file, 41,251-byte transfer, a resumed apply after a CRLF marker-readback failure, verify-only, disconnect/reconnect with the same identity and journal, a no-write re-apply, and a full SHA-256 readback."
 - "The reference payload transfer is partially verified; the full SHA-256 readback was cancelled. It is not fully hash-verified."
 - "One user-reported reference run exists on a Galaxy S24 Ultra with Andiweli OpenMW 0.51.0-20 and GL4ES. Other devices, other engine builds, and broad gameplay coverage are unverified."
 - "The oversized atlas is encoded by the in-repo pinned runner with independent BC1 decoded-pixel validation and assembled through the local bundle in synthetic tests. It was not run against the reference game assets or the device, and there is no human visual review."
 
-Whether a read-only device smoke is required before tagging is an owner decision. The default is recommended, not required. If it is skipped, the release notes must state the gap.
+Do not describe the WSA loopback session as a phone transfer, a reference-payload transfer, or a runtime result.
 
 ## Out of scope
 

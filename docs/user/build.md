@@ -135,7 +135,7 @@ The source is copied into the stage directory first so the encoder never writes 
 
 Validation is independent of the encoder. It checks the header dimensions, format, and mip count against the plan, decodes the full source and the output, and computes normal-length statistics and angular error on a fixed deterministic sample grid. Reference values are mean angle 3.4 degrees, p95 9.5 degrees, and p99 15.0 degrees. Proposed acceptance is p95 at most 12 degrees and a normal-length fraction in [0.8, 1.2] that is not lower than the source by more than 0.01.
 
-If the output SHA-256 equals the reference output `33e7d424...a1d5`, the stage records `reference_identical: true`. A different hash alone does not fail the build, because BC1 output can vary by encoder internals, but it is reported and the independent validation still has to pass.
+If the output SHA-256 equals the reference output `33e7d424d1ac19675cebe3ef84494a79110bdb60f551d78b0b24d6275d27a1d5`, the stage records `reference_identical: true`. A different hash alone does not fail the build, because BC1 output can vary by encoder internals, but it is reported and the independent validation still has to pass.
 
 If the pinned encoder is missing or mismatched, the default is to fail closed with `atlas_encoder_missing`. The explicit alternative is:
 

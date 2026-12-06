@@ -8,7 +8,7 @@ This documentation targets the v0.1.0-alpha release specification in [docs/relea
 
 This branch is the integrated v0.1.0-alpha interface. The single `tom` entry point, the shared stage and transport contracts, and the commands described here are implemented on this branch. This repository does not claim that a public release or tag exists.
 
-The only end-to-end reference result is the user-reported run described in [limitations](docs/user/limitations.md). No device has been transferred through the new ADB backend during development. The alpha backend's acceptance tests use a fake ADB fixture unless a separate read-only device smoke is recorded.
+The full-overhaul runtime result is the user-reported Galaxy S24 Ultra run described in [limitations](docs/user/limitations.md). The real ADB backend has also completed a loopback session, using the test-only `--wsa-test-identity` path, against a Windows Subsystem for Android guest with a synthetic fixture: a fresh transfer of 5 files and 41,251 bytes, a resumed apply after a CRLF marker-readback failure, verify-only, a disconnect/reconnect with the identity and journal preserved, a no-write re-apply, and a full SHA-256 readback. That session did not launch the game, so runtime remains unverified. The synthetic acceptance suite covers USB/wireless parity and failure paths that were not reproduced on the loopback guest.
 
 ## What the tool does
 
@@ -50,6 +50,7 @@ Full details: [prerequisites](docs/user/prerequisites.md).
 - [USB and wireless deployment](docs/user/deploy.md)
 - [Launcher setup, game folder, and arguments](docs/user/launcher.md)
 - [Reference results, limitations, and evidence](docs/user/limitations.md)
+- [Changelog](CHANGELOG.md) and [v0.1.0-alpha release notes](docs/release-notes-v0.1.0-alpha.md)
 
 ## Build-only quick start
 
@@ -76,7 +77,7 @@ tom deploy --bundle <bundle-dir> --serial <adb-serial-or-host:port> --dry-run
 tom deploy --bundle <bundle-dir> --serial <adb-serial-or-host:port> --apply
 ```
 
-The first command is a local payload check and does not contact a device. `--dry-run` contacts the selected device for preflight only and writes nothing. `--apply` transfers. Add `--verification full` for the opt-in device SHA-256 readback. The deploy report prints the selected route, the scoped install directory, the verification level achieved, and a separate "runtime not verified" field. Setup and recovery: [deploy](docs/user/deploy.md).
+The first command is a local payload check and does not contact a device. `--dry-run` contacts the selected device for preflight only and writes nothing. `--apply` transfers. Add `--verification full` for the opt-in device SHA-256 readback. The deploy report prints the selected route, the scoped install directory, the verification level achieved, and a separate `runtime_verified` field. Setup and recovery: [deploy](docs/user/deploy.md).
 
 ## Source and asset policy
 
