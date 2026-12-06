@@ -130,9 +130,10 @@ class App:
         current.refresh()
         current.pack(fill="both", expand=True)
         current_phase = self.current_phase()
+        job_active = self._active_job is not None
         for phase, button in self.phase_buttons.items():
             button.configure(
-                state="normal" if self._phase_reachable(phase) else "disabled",
+                state="disabled" if job_active else ("normal" if self._phase_reachable(phase) else "disabled"),
                 style="PhaseCurrent.TButton" if phase == current_phase else "Phase.TButton",
             )
 
@@ -180,7 +181,7 @@ class App:
         )
 
     def go_to_phase(self, phase: str) -> None:
-        if not self._phase_reachable(phase):
+        if self._active_job is not None or not self._phase_reachable(phase):
             return
         self.phase_index = model_mod.PHASES.index(phase)
         self.render()
@@ -211,14 +212,14 @@ class App:
             if on_event is not None:
                 on_event(event)
         if job.is_done():
+            if self._active_job is job:
+                self._active_job = None
             try:
                 result = job.result()
             except BaseException as exc:  # noqa: BLE001 - surfaced to the view, not swallowed
                 on_done(None, exc)
             else:
                 on_done(result, None)
-            if self._active_job is job:
-                self._active_job = None
             return
         self.root.after(100, lambda: self._poll_job(job, on_done, on_event))
 
@@ -245,17 +246,24 @@ class App:
 
     # -- build ------------------------------------------------------------
     def _start_build(self) -> None:
+        if self._active_job is not None:
+            return
         build_view = self.views[model_mod.PHASE_BUILD]
         assert isinstance(build_view, BuildPhaseView)
         build_view.set_building(True)
-        backend.write_workspace_config(self.state)
-        config = backend.resolve_config(self.state)
-        self._start_job(
-            run_build,
-            args=(config,),
-            on_done=self._on_build_done,
-            on_event=build_view.apply_event,
-        )
+        try:
+            backend.write_workspace_config(self.state)
+            config = backend.resolve_config(self.state)
+            self._start_job(
+                run_build,
+                args=(config,),
+                on_done=self._on_build_done,
+                on_event=build_view.apply_event,
+            )
+            self.render()
+        except Exception as exc:  # noqa: BLE001 - surfaced to the view, same path as a worker error
+            build_view.set_building(False)
+            build_view.show_error(exc)
 
     def _on_build_done(self, result: Any, error: BaseException | None) -> None:
         build_view = self.views[model_mod.PHASE_BUILD]
@@ -263,6 +271,7 @@ class App:
         build_view.set_building(False)
         if error is not None:
             build_view.show_error(error)
+            self.render()
             return
         build_view.show_result(result.to_json())
         self._save_workspace_state()
@@ -295,6 +304,8 @@ class App:
         )
 
     def _start_transfer(self) -> None:
+        if self._active_job is not None:
+            return
         transfer_view = self.views[model_mod.PHASE_TRANSFER]
         assert isinstance(transfer_view, TransferPhaseView)
         result = self.state.last_build_result or {}
@@ -306,19 +317,26 @@ class App:
                 "a transfer workflow, then build again."
             )
             return
-        self._start_job(
-            deploy_bundle,
-            args=(bundle_dir,),
-            kwargs={
-                "serial": self.state.device_serial,
-                "adb_command": self._adb_command(),
-                "verification": self.state.transfer_verification,
-                "transport": self.state.device_transport,
-                "replace_recognized": True,
-            },
-            on_done=self._on_transfer_done,
-            on_confirm=self._on_transfer_confirm,
-        )
+        transfer_view.set_transferring(True)
+        try:
+            self._start_job(
+                deploy_bundle,
+                args=(bundle_dir,),
+                kwargs={
+                    "serial": self.state.device_serial,
+                    "adb_command": self._adb_command(),
+                    "verification": self.state.transfer_verification,
+                    "transport": self.state.device_transport,
+                    "replace_recognized": True,
+                },
+                on_done=self._on_transfer_done,
+                on_event=transfer_view.apply_event,
+                on_confirm=self._on_transfer_confirm,
+            )
+            self.render()
+        except Exception as exc:  # noqa: BLE001 - surfaced to the view, same path as a worker error
+            transfer_view.set_transferring(False)
+            transfer_view.show_error(exc)
 
     def _on_transfer_confirm(self, request: runner.ConfirmRequest) -> None:
         # Called on the worker thread (runner.Job._confirm): marshal the
@@ -334,11 +352,14 @@ class App:
     def _on_transfer_done(self, result: Any, error: BaseException | None) -> None:
         transfer_view = self.views[model_mod.PHASE_TRANSFER]
         assert isinstance(transfer_view, TransferPhaseView)
+        transfer_view.set_transferring(False)
         if error is not None:
             transfer_view.show_error(error)
+            self.render()
             return
         transfer_view.show_result(result.to_json())
         self._save_workspace_state()
+        self.render()
 
 
 def run_self_test() -> int:

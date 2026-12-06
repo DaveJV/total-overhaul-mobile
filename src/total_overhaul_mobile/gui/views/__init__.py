@@ -1304,6 +1304,7 @@ class TransferPhaseView(PhaseView):
         self._on_refresh_devices = on_refresh_devices
         self._on_connect = on_connect
         self._on_transfer = on_transfer
+        self._transferring = False
 
         StepHeader(
             self, "Transfer & Finish", "Pick your phone, then send the build.", level="page"
@@ -1312,10 +1313,16 @@ class TransferPhaseView(PhaseView):
         self.plain_status = ttk.Label(self, text="", wraplength=560, justify="left")
         self.plain_status.pack(anchor="w", pady=(0, 6))
 
+        # A real progress indicator visible without opening Advanced, same
+        # pattern as BuildPhaseView.set_building: packed only while a
+        # transfer is in flight.
+        self.progress_bar = ttk.Progressbar(self, mode="determinate", style="Accent.Horizontal.TProgressbar")
+
         self.device_rows_frame = ttk.Frame(self)
         self.device_rows_frame.pack(fill="both", expand=True)
         self.device_var = tk.StringVar(self, value="")
         self._device_rows: list = []
+        self._device_row_radios: list[tuple[ttk.Radiobutton, str]] = []
 
         connect_row = ttk.Frame(self)
         connect_row.pack(fill="x", pady=4)
@@ -1326,14 +1333,15 @@ class TransferPhaseView(PhaseView):
         # ahead of them would otherwise claim its request first and squeeze
         # "Refresh devices" down below its own text's width (confirmed at
         # the 760px minimum: it rendered as a single clipped letter).
-        ttk.Button(connect_row, text="Refresh devices", command=self._on_refresh_devices).pack(
-            side="right", padx=4
+        self.refresh_button = ttk.Button(connect_row, text="Refresh devices", command=self._on_refresh_devices)
+        self.refresh_button.pack(side="right", padx=4)
+        self.connect_button = ttk.Button(
+            connect_row, text="Connect", command=lambda: self._on_connect(self.connect_var.get())
         )
-        ttk.Button(connect_row, text="Connect", command=lambda: self._on_connect(self.connect_var.get())).pack(
-            side="right"
-        )
+        self.connect_button.pack(side="right")
         ttk.Label(connect_row, text="Or connect wirelessly (host:port):").pack(side="left")
-        ttk.Entry(connect_row, textvariable=self.connect_var).pack(side="left", fill="x", expand=True, padx=4)
+        self.connect_entry = ttk.Entry(connect_row, textvariable=self.connect_var)
+        self.connect_entry.pack(side="left", fill="x", expand=True, padx=4)
 
         self.confirm_var = tk.BooleanVar(self, value=False)
         self.confirm_check = ttk.Checkbutton(
@@ -1378,6 +1386,7 @@ class TransferPhaseView(PhaseView):
         for widget in self.device_rows_frame.winfo_children():
             widget.destroy()
         self._device_rows = list(rows)
+        self._device_row_radios = []
         self.device_var = tk.StringVar(self, value="")
         if not rows:
             ttk.Label(
@@ -1394,14 +1403,20 @@ class TransferPhaseView(PhaseView):
             text = f"{row.model or row.adb_serial}  ({row.route})"
             if not selectable:
                 text += f"  -- not usable: {reason}"
-            RadioRow(
+            original_state = "normal" if selectable else "disabled"
+            radio_row = RadioRow(
                 self.device_rows_frame,
                 self.device_var,
                 row.adb_serial,
                 text,
-                state="normal" if selectable else "disabled",
+                state=original_state,
                 command=self._selected,
-            ).grid(row=index, column=0, sticky="w", pady=2)
+            )
+            radio_row.grid(row=index, column=0, sticky="w", pady=2)
+            self._device_row_radios.append((radio_row.radio, original_state))
+        if self._transferring:
+            for radio, _ in self._device_row_radios:
+                radio.configure(state="disabled")
 
     def _selected(self) -> None:
         serial = self.device_var.get() or None
@@ -1460,10 +1475,57 @@ class TransferPhaseView(PhaseView):
         dialog.wait_window()
         return result["value"]
 
-    def apply_event(self, event: dict) -> None:
-        kind = event.get("event")
-        if kind == "transfer_progress":
-            self.plain_status.configure(style="TLabel", text=str(event.get("detail", "Sending...")))
+    def set_transferring(self, transferring: bool) -> None:
+        self._transferring = transferring
+        if transferring:
+            self.transfer_button.configure(state="disabled")
+            self.refresh_button.configure(state="disabled")
+            self.connect_button.configure(state="disabled")
+            self.connect_entry.configure(state="disabled")
+            self.confirm_check.configure(state="disabled")
+            self.baseline_ack_check.checkbutton.configure(state="disabled")
+            for radio, _ in self._device_row_radios:
+                radio.configure(state="disabled")
+            self.plain_status.configure(
+                style="TLabel", text="Sending to phone... this can take a while for a large build."
+            )
+            self.progress_bar.configure(mode="indeterminate")
+            self.progress_bar.pack(fill="x", pady=(0, 6), before=self.plain_status)
+            self.progress_bar.start(12)
+        else:
+            self.progress_bar.stop()
+            self.progress_bar.pack_forget()
+            self.refresh_button.configure(state="normal")
+            self.connect_button.configure(state="normal")
+            self.connect_entry.configure(state="normal")
+            self.confirm_check.configure(state="normal")
+            self.baseline_ack_check.checkbutton.configure(state="normal")
+            for radio, original_state in self._device_row_radios:
+                radio.configure(state=original_state)
+            # Recomputes transfer_button's enabled state and the baseline-ack
+            # text/visibility from current validation, rather than guessing.
+            self.refresh()
+
+    def apply_event(self, event) -> None:
+        if isinstance(event, dict):
+            if event.get("event") == "transfer_progress":
+                self.plain_status.configure(style="TLabel", text=str(event.get("detail", "Sending...")))
+            return
+        # packaging.deploy.Progress: files_done/files_total, bytes_done/bytes_total.
+        files_done = getattr(event, "files_done", None)
+        files_total = getattr(event, "files_total", None)
+        bytes_done = getattr(event, "bytes_done", 0)
+        bytes_total = getattr(event, "bytes_total", 0)
+        if files_done is None or files_total is None:
+            return
+        if bytes_total > 0:
+            self.progress_bar.stop()
+            self.progress_bar.configure(mode="determinate", maximum=bytes_total, value=bytes_done)
+        self.plain_status.configure(
+            style="TLabel",
+            text=f"Sending to phone... {files_done} of {files_total} files "
+            f"({_format_bytes(bytes_done)} of {_format_bytes(bytes_total)}).",
+        )
 
     def show_result(self, report: dict) -> None:
         self.state.last_deploy_report = report
@@ -1516,7 +1578,7 @@ class TransferPhaseView(PhaseView):
             self.baseline_ack_check.pack(anchor="w", fill="x", pady=(4, 0))
         errors = self.state.validation_errors(model_mod.STEP_DEVICE)
         self.transfer_error.configure(text=_join_messages(errors))
-        self.transfer_button.configure(state="normal" if not errors else "disabled")
+        self.transfer_button.configure(state="disabled" if errors or self._transferring else "normal")
 
 
 STEP_VIEW_CLASSES: dict[str, type[BaseStepView]] = {
