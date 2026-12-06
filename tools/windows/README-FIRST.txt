@@ -45,3 +45,10 @@ Read this before running anything.
    Logs, generated TOML, staging, and build outputs stay in the workspace
    folder you choose. Nothing is sent anywhere. Device transfer contacts only
    the ADB server you configure.
+
+8. License and source code
+   Copyright (c) 2026 DaveJV. Project code: GNU GPL version 3 only.
+   See LICENSE.txt. Corresponding source, including build scripts, must
+   accompany any public binary distribution in accordance with the GPL.
+   Third-party runtime components retain their respective licenses.
+   No game or mod assets are covered by this project's license.

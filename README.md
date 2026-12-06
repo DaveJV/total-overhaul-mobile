@@ -92,3 +92,7 @@ The first command is a local payload check and does not contact a device. `--dry
 The tool accepts explicit source, game, and output paths and discovers candidates only with confirmation. Source installations and saves are read-only. Generated inventories, caches, logs, hashes, and local paths stay outside Git. Do not commit assets, local paths, credentials, personal data, generated manifests, or large binaries.
 
 The v0.1.0-alpha reference result is not a universal guarantee. Read [limitations](docs/user/limitations.md) before relying on any claim about a device, a different engine build, or a different overhaul.
+
+## License
+
+Copyright (c) 2026 DaveJV. The project code is licensed under the GNU General Public License, version 3 only (GPL-3.0-only). See [LICENSE](LICENSE). Game, mod, engine and third-party tool assets are not included or relicensed. Third-party runtime components retain their own licenses.
