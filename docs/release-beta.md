@@ -28,7 +28,7 @@ Out of scope (unchanged from alpha, or deferred):
 ## 2. Assumptions
 
 - A1. "No rewrite" allows additive, backward-compatible parameters and helpers in the backend. Every such change has a default that preserves alpha behavior and is covered by a focused test.
-- A2. The runtime stays standard-library only. The GUI uses `tkinter`/`ttk`, which ships with the python.org Windows build. PyInstaller is a build-time tool only and is never imported at runtime.
+- A2. The runtime stays standard-library only, with one declared exception: the GUI's Sun Valley theme (`sv-ttk` 2.6.1, MIT, approved checkpoint) in `gui/style.py`. It is pinned with a hash in `pyproject.toml` and `tools/windows/requirements-build.txt`, and its theme data is collected into the frozen package alongside the `tkinter`/`ttk` runtime that ships with the python.org Windows build. The backend and CLI remain standard-library only. PyInstaller is a build-time tool only and is never imported at runtime.
 - A3. "Source-only distribution policy" means the project distributes only its own code plus the Python runtime and the PyInstaller bootloader needed to run it. No third-party game, mod, engine or tool binary is ever included. Generated outputs, logs and local paths never enter Git. Whether the portable zip is published is decision D2.
 - A4. The GUI is a front end that writes the same TOML configuration the CLI reads (C1 precedence unchanged). A GUI session is always reproducible with `tom.exe` and that TOML.
 - A5. Target engine, reference device and the 1024 tier are unchanged from alpha.

@@ -215,6 +215,19 @@ def parse_requirements(path: str | Path) -> list[str]:
     return names
 
 
+def read_runtime_dependencies(repo_root: str | Path) -> list[str]:
+    path = Path(repo_root) / "pyproject.toml"
+    try:
+        with path.open("rb") as stream:
+            data = tomllib.load(stream)
+        deps = data["project"]["dependencies"]
+    except (OSError, KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
+        raise PackagingError("project_dependencies_unreadable", f"{path}: {exc}") from exc
+    if not isinstance(deps, list) or not all(isinstance(item, str) for item in deps):
+        raise PackagingError("project_dependencies_unreadable", f"{path} has no dependency list")
+    return deps
+
+
 def check_spec_shape(spec_path: str | Path) -> str:
     path = Path(spec_path)
     try:
@@ -233,6 +246,10 @@ def check_spec_shape(spec_path: str | Path) -> str:
         raise PackagingError("spec_upx_enabled", "tom.spec must not enable UPX")
     if "package_sources(" not in text:
         raise PackagingError("spec_invalid", "tom.spec must add package .py sources as data")
+    if "collect_data_files" not in text or "sv_ttk" not in text:
+        raise PackagingError(
+            "spec_invalid", "tom.spec must collect sv_ttk's theme data as PyInstaller datas"
+        )
     return text
 
 
@@ -296,6 +313,7 @@ def run_preflight(
         req_ok = True
         req_detail = f"{len(requirements)} pinned requirement(s)"
     except PackagingError as exc:
+        requirements = []
         req_ok = False
         req_detail = exc.detail
     checks.append(
@@ -305,6 +323,31 @@ def run_preflight(
             req_ok,
             code="requirements_invalid",
             detail=req_detail,
+        )
+    )
+
+    try:
+        runtime_deps = read_runtime_dependencies(repo)
+        runtime_dep_detail = ", ".join(runtime_deps) if runtime_deps else "(none)"
+        runtime_dep_ok = (
+            "sv-ttk==2.6.1" in runtime_deps
+            and "sv-ttk" in requirements
+        )
+        if not runtime_dep_ok:
+            runtime_dep_detail = (
+                f"pyproject dependencies={runtime_deps!r}; "
+                f"requirements-build.txt pinned={requirements!r}"
+            )
+    except PackagingError as exc:
+        runtime_dep_ok = False
+        runtime_dep_detail = exc.detail
+    checks.append(
+        _check(
+            "runtime_dependency_declared",
+            "skeleton",
+            runtime_dep_ok,
+            code="runtime_dependency_missing",
+            detail=runtime_dep_detail,
         )
     )
 
@@ -491,10 +534,22 @@ def _license_candidates(
         + list(purelib.glob("PyInstaller/**/COPYING.txt")),
         key=lambda item: item.as_posix(),
     )
+    sv_ttk_licenses = sorted(
+        (
+            item
+            for item in (
+                list(purelib.glob("sv_ttk-*.dist-info/licenses/LICENSE"))
+                + list(purelib.glob("sv_ttk-*.dist-info/LICENSE*"))
+            )
+            if item.is_file()
+        ),
+        key=lambda item: item.as_posix(),
+    )
     return {
         "Python-LICENSE.txt": [item for item in python_licenses if item.is_file()],
         "Tcl-Tk-license.terms": tcl_licenses,
         "PyInstaller-COPYING.txt": pyinstaller_licenses,
+        "sv_ttk-LICENSE.txt": sv_ttk_licenses,
     }
 
 
@@ -524,6 +579,7 @@ def copy_notices(
         "Python-LICENSE.txt": "PYTHON SOFTWARE FOUNDATION LICENSE",
         "Tcl-Tk-license.terms": "Regents of the University of California",
         "PyInstaller-COPYING.txt": "Bootloader Exception",
+        "sv_ttk-LICENSE.txt": "Permission is hereby granted, free of charge",
     }
     copied: list[dict[str, Any]] = []
     for output_name, paths in candidates.items():

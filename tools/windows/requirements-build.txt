@@ -1,7 +1,12 @@
 # Build-time requirements for the Windows x64 portable package.
 #
-# Runtime code stays standard library only; nothing here is imported by the
-# application.  Install into a throwaway virtual environment outside the repo:
+# Everything below except sv-ttk is a build-time tool only; it is never
+# imported by the application.  sv-ttk is the one runtime dependency (the
+# GUI's Sun Valley theme, docs/release-beta.md A2 and section 7.1): it is
+# pinned here, identically to pyproject.toml's [project.dependencies], so the
+# throwaway build venv has the exact version installed for PyInstaller to
+# analyze and collect into the frozen package (tools/windows/tom.spec).
+# Install into a throwaway virtual environment outside the repo:
 #
 #   python -m pip install --require-hashes -r tools/windows/requirements-build.txt
 #
@@ -9,6 +14,9 @@
 # selects the wheel; the sdist hashes keep the lock auditable if a wheel is
 # unavailable.  Update this file only with hashes published on PyPI.
 
+sv-ttk==2.6.1 \
+    --hash=sha256:8ca5944f95431a911986b00c54e7f44608f3f811382cd985fd14bb3e65f95d97 \
+    --hash=sha256:47589d5e20398cf404e8362f24f3ed48f3830cd0ace056d83354fa25d8e4fe48
 setuptools==84.2.1 \
     --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2 \
     --hash=sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc

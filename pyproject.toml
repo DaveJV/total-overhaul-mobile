@@ -7,7 +7,12 @@ name = "total-overhaul-mobile"
 version = "0.2.0b1"
 license = "GPL-3.0-only"
 requires-python = ">=3.13,<3.14"
-dependencies = []
+# sv-ttk is the GUI's Sun Valley theme (approved checkpoint; docs/release-beta.md
+# section 7.1 and A2). It is the one declared runtime dependency; the backend
+# and CLI remain standard-library only. Pinned identically, with hashes, in
+# tools/windows/requirements-build.txt so the throwaway build venv installs
+# the exact version PyInstaller freezes.
+dependencies = ["sv-ttk==2.6.1"]
 
 [project.scripts]
 tom = "total_overhaul_mobile.cli:main"

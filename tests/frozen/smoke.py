@@ -48,6 +48,16 @@ REQUIRED_FILES = (
     "notices/Python-LICENSE.txt",
     "notices/Tcl-Tk-license.terms",
     "notices/PyInstaller-COPYING.txt",
+    "notices/sv_ttk-LICENSE.txt",
+)
+# The GUI theme's Tcl scripts and spritesheet images (non-.py package data;
+# see tools/windows/tom.spec's collect_data_files("sv_ttk")).
+SV_TTK_RELATIVE = (
+    "_internal/sv_ttk/sv.tcl",
+    "_internal/sv_ttk/theme/dark.tcl",
+    "_internal/sv_ttk/theme/light.tcl",
+    "_internal/sv_ttk/theme/spritesheet_dark.png",
+    "_internal/sv_ttk/theme/spritesheet_light.png",
 )
 DENY_NAMES = {
     "morrowind.esm",
@@ -239,6 +249,13 @@ def check_package(
         not missing_core,
         "missing: " + ", ".join(missing_core) if missing_core else "core sources present",
     )
+    missing_sv_ttk = [name for name in SV_TTK_RELATIVE if name not in file_set]
+    _add(
+        checks,
+        "sv_ttk_theme_assets_present",
+        not missing_sv_ttk,
+        "missing: " + ", ".join(missing_sv_ttk) if missing_sv_ttk else "theme assets present",
+    )
     tests_paths = [
         name
         for name in files
@@ -395,6 +412,15 @@ def check_zip(
                 "frozen_sources_present",
                 not missing_core,
                 "missing: " + ", ".join(missing_core) if missing_core else "core sources present",
+            )
+            missing_sv_ttk = [
+                name for name in SV_TTK_RELATIVE if f"{expected_name}/{name}" not in file_set
+            ]
+            _add(
+                checks,
+                "sv_ttk_theme_assets_present",
+                not missing_sv_ttk,
+                "missing: " + ", ".join(missing_sv_ttk) if missing_sv_ttk else "theme assets present",
             )
             tests_paths = [
                 name

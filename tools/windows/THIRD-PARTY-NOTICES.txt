@@ -20,6 +20,11 @@ PyInstaller 6.22.3 bootloader
   bootloader with other programs.
   Text: PyInstaller-COPYING.txt (the exception is in the same file).
 
+Sun Valley ttk theme (sv_ttk) 2.6.1, by rdbende
+  License: MIT License.
+  Text: sv_ttk-LICENSE.txt.
+  Source: https://github.com/rdbende/Sun-Valley-ttk-theme
+
 Nothing else is bundled. Morrowind, the Total Overhaul profile, OpenMW, texconv,
 and Android platform-tools are not included and are supplied by the user.
 

@@ -17,6 +17,8 @@ import os
 import sys
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_data_files
+
 sys.path.insert(0, os.path.dirname(SPEC))
 from build_support import package_sources  # noqa: E402
 
@@ -45,11 +47,21 @@ datas = package_sources(package_root)
 if not datas:
     raise SystemExit(f"no package sources found under {package_root}")
 
+# The GUI theme (sv-ttk, pyproject.toml dependencies / docs/release-beta.md
+# A2) ships its own Tcl scripts and spritesheet images as package data.
+# PyInstaller's import analysis collects the pure-Python module automatically
+# because gui/style.py imports it, but non-.py data is never collected
+# implicitly, and no pyinstaller-hooks-contrib hook exists for it.
+sv_ttk_datas = collect_data_files("sv_ttk")
+if not sv_ttk_datas:
+    raise SystemExit("sv_ttk is not installed in the build environment; see tools/windows/requirements-build.txt")
+datas = datas + sv_ttk_datas
+
 common = dict(
     pathex=[str(src_root)],
     binaries=[],
     datas=datas,
-    hiddenimports=[],
+    hiddenimports=["sv_ttk"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

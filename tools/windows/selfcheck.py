@@ -79,7 +79,8 @@ class RequirementsTests(unittest.TestCase):
         )
         self.assertIn("pyinstaller", names)
         self.assertIn("pyinstaller-hooks-contrib", names)
-        self.assertEqual(len(names), 7)
+        self.assertIn("sv-ttk", names)
+        self.assertEqual(len(names), 8)
 
     def test_unpinned_requirement_rejected(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -105,6 +106,19 @@ class SpecAndSourceTests(unittest.TestCase):
         self.assertIn("console=True", text)
         self.assertIn("console=False", text)
         self.assertNotIn("upx=True", text)
+        self.assertIn("collect_data_files", text)
+        self.assertIn("sv_ttk", text)
+
+    def test_spec_shape_rejects_missing_sv_ttk_collection(self):
+        with tempfile.TemporaryDirectory() as raw:
+            path = Path(raw) / "tom.spec"
+            path.write_text(
+                "datas = package_sources(x)\nCOLLECT(a, console=True, console=False)\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(build_support.PackagingError) as caught:
+                build_support.check_spec_shape(path)
+            self.assertEqual(caught.exception.code, "spec_invalid")
 
     def test_package_sources_layout(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -141,7 +155,21 @@ class PreflightTests(unittest.TestCase):
             self.assertIn("version_agreement", checks)
             self.assertIn("gui_entry_present", checks)
             self.assertIn("project_license_present", checks)
+            self.assertIn("runtime_dependency_declared", checks)
+            self.assertTrue(checks["runtime_dependency_declared"]["ok"], checks["runtime_dependency_declared"])
             self.assertEqual(report["ok"], report["skeleton_ok"] and report["final_ok"])
+
+    def test_runtime_dependency_mismatch_fails_closed(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            shutil.copytree(REPO_ROOT, root / "repo", ignore=shutil.ignore_patterns(".git"))
+            pyproject = root / "repo" / "pyproject.toml"
+            text = pyproject.read_text(encoding="utf-8")
+            pyproject.write_text(text.replace('dependencies = ["sv-ttk==2.6.1"]', "dependencies = []"), encoding="utf-8")
+            report = build_support.run_preflight(root / "repo", root / "out")
+            checks = {item["check"]: item for item in report["checks"]}
+            self.assertFalse(checks["runtime_dependency_declared"]["ok"])
+            self.assertEqual(checks["runtime_dependency_declared"]["code"], "runtime_dependency_missing")
 
     def test_output_inside_repo_fails(self):
         report = build_support.run_preflight(REPO_ROOT, REPO_ROOT / "dist")
@@ -167,6 +195,12 @@ class NoticeTests(unittest.TestCase):
         (dist_info / "COPYING.txt").write_text(
             "PyInstaller terms\nBootloader Exception\n", encoding="utf-8"
         )
+        sv_ttk_dist_info = purelib / "sv_ttk-2.6.1.dist-info" / "licenses"
+        sv_ttk_dist_info.mkdir(parents=True)
+        (sv_ttk_dist_info / "LICENSE").write_text(
+            "MIT License\n\nPermission is hereby granted, free of charge, ...\n",
+            encoding="utf-8",
+        )
 
     def test_notices_copied_from_real_looking_sources(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -188,6 +222,7 @@ class NoticeTests(unittest.TestCase):
                     "Python-LICENSE.txt",
                     "Tcl-Tk-license.terms",
                     "PyInstaller-COPYING.txt",
+                    "sv_ttk-LICENSE.txt",
                     "THIRD-PARTY-NOTICES.txt",
                 },
             )
@@ -201,6 +236,22 @@ class NoticeTests(unittest.TestCase):
             purelib = root / "site-packages"
             self._fixture(base, purelib)
             (purelib / "pyinstaller-6.22.3.dist-info" / "licenses" / "COPYING.txt").unlink()
+            with self.assertRaises(build_support.PackagingError) as caught:
+                build_support.copy_notices(
+                    root / "notices",
+                    base_prefix=base,
+                    purelib=purelib,
+                    template=TOOLS_DIR / "THIRD-PARTY-NOTICES.txt",
+                )
+            self.assertEqual(caught.exception.code, "notice_missing")
+
+    def test_missing_sv_ttk_notice_fails_closed(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            base = root / "base"
+            purelib = root / "site-packages"
+            self._fixture(base, purelib)
+            shutil.rmtree(purelib / "sv_ttk-2.6.1.dist-info")
             with self.assertRaises(build_support.PackagingError) as caught:
                 build_support.copy_notices(
                     root / "notices",
@@ -249,8 +300,14 @@ class SmokeFixtureTests(unittest.TestCase):
             "Python-LICENSE.txt",
             "Tcl-Tk-license.terms",
             "PyInstaller-COPYING.txt",
+            "sv_ttk-LICENSE.txt",
         ):
             (notices / name).write_text("notice\n", encoding="utf-8")
+        sv_ttk = package / "_internal" / "sv_ttk" / "theme"
+        sv_ttk.mkdir(parents=True)
+        (package / "_internal" / "sv_ttk" / "sv.tcl").write_text("", encoding="utf-8")
+        for name in ("dark.tcl", "light.tcl", "spritesheet_dark.png", "spritesheet_light.png"):
+            (sv_ttk / name).write_bytes(b"")
         return package
 
     def test_layout_and_digest_pass(self):
@@ -312,6 +369,21 @@ class SmokeFixtureTests(unittest.TestCase):
             failed = {item["check"] for item in summary["checks"] if not item["ok"]}
             self.assertIn("frozen_sources_present", failed)
             self.assertIn("code_digest_match", failed)
+
+    def test_missing_sv_ttk_theme_asset_is_rejected(self):
+        with tempfile.TemporaryDirectory() as raw:
+            package = self._build_fixture(Path(raw))
+            (package / "_internal" / "sv_ttk" / "theme" / "dark.tcl").unlink()
+            summary = smoke.check_package(
+                package,
+                REPO_ROOT,
+                VERSION,
+                layout_only=True,
+                timeout=10,
+            )
+            self.assertFalse(summary["ok"])
+            failed = {item["check"] for item in summary["checks"] if not item["ok"]}
+            self.assertIn("sv_ttk_theme_assets_present", failed)
 
     def test_zip_checks_pass_and_match_digest(self):
         with tempfile.TemporaryDirectory() as raw:

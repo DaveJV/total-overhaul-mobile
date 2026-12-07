@@ -8,8 +8,9 @@ application runtime. The package ships `TotalOverhaulMobile.exe`,
 
 - CPython 3.13 x64 from python.org. The exact patch version is recorded in the
   build record.
-- Network access to PyPI for the pinned, hashed build wheel set. No runtime
-  dependency is downloaded.
+- Network access to PyPI for the pinned, hashed build wheel set. This includes
+  `sv-ttk` 2.6.1, the GUI's one runtime dependency (the Sun Valley theme);
+  everything else installed is build-time tooling only.
 - An output directory outside the repository. `build.ps1` refuses an output
   path inside it.
 - Owner decision D5: a project `LICENSE` file at the repository root. A full
@@ -69,6 +70,7 @@ C:\out\tom-beta\
       Python-LICENSE.txt
       Tcl-Tk-license.terms
       PyInstaller-COPYING.txt
+      sv_ttk-LICENSE.txt
     _internal\
       total_overhaul_mobile\...  (package .py sources for the code digest)
       ...                         (Python runtime, Tcl/Tk, extension modules)
@@ -85,6 +87,7 @@ The notices are copied from the actual build inputs, not retyped:
 - `license.terms` from the Tcl/Tk files under its `tcl/` directory.
 - `COPYING.txt` from the installed PyInstaller distribution. It contains the
   GPLv2-or-later terms and the PyInstaller bootloader exception.
+- `LICENSE` from the installed `sv_ttk` distribution (MIT).
 
 If any source is missing, `notices` fails closed with `notice_missing`; the
 build never ships a package with an empty notices folder. Project-code license
