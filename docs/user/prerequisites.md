@@ -1,6 +1,6 @@
 # Prerequisites and supported versions
 
-This page lists what you must supply and what the alpha actually targets. Nothing here is downloaded by the tool.
+This page lists what you must supply for the portable Windows beta and its reference Android target. Nothing here is downloaded by the tool. Start with the [Windows setup guide](gui.md).
 
 ## You supply the game and the overhaul
 
@@ -18,15 +18,15 @@ The measured reference source profile is a PC OpenMW 0.52 RC2 profile, with 116.
 ## Host requirements
 
 - Windows 10 or 11, 64-bit.
-- Python 3.13.x, the version tested on the reference host. The project metadata requires `>=3.13,<3.14`. Do not assume that an older or newer interpreter is supported.
+- No separate Python installation is needed for the portable Windows release. A source checkout requires Python 3.13.x (`>=3.13,<3.14`).
 - Enough local disk for the source tree plus staging. The reference source mod tree is 121.74 GiB and the reference final payload is 54.110 GiB. The build performs its own local free-space check against the configured budget and reserve before writing.
 - An output and staging location outside the repository. Generated inventories, stage directories, logs, and manifests must not be committed.
 
-The runtime is intended to stay standard-library-only. External tools are user-supplied and are never installed by the converter.
+The portable application bundles its runtime and GUI theme. External tools are user-supplied and are never installed by the converter.
 
 ## Target engine
 
-The alpha target is pinned to one Android build:
+The reference Android target is pinned to one build:
 
 | Property | Value |
 |---|---|

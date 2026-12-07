@@ -1,98 +1,87 @@
-# Total Overhaul Mobile
+<h1 align="center">Total Overhaul Mobile</h1>
 
-Convert your own installed Morrowind and Modding-OpenMW Total Overhaul profile into a native OpenMW 0.51 Android profile. Conversion is local and reproducible. Game and mod assets are never bundled, downloaded, or redistributed by this project.
+<p align="center"><strong>Take your modded Morrowind from PC to Android.</strong></p>
 
-This documentation targets the v0.1.0-alpha release specification in [docs/release-alpha.md](docs/release-alpha.md). Read [docs/design.md](docs/design.md) for the design and [docs/contract.md](docs/contract.md) for the current manifest contract.
+<p align="center">
+  A free, open-source Windows companion for bringing your installed Modding-OpenMW Total Overhaul to OpenMW on Android. Build a mobile-ready copy of your game and transfer it to your phone, without assembling the mod list all over again.
+</p>
 
-## Status
+<p align="center">
+  <a href="https://github.com/DaveJV/total-overhaul-mobile/releases/download/v0.2.0-beta/TotalOverhaulMobile-0.2.0b1-win-x64.zip"><strong>Download for Windows</strong></a>
+  &nbsp; | &nbsp;
+  <a href="#getting-started">Getting started</a>
+  &nbsp; | &nbsp;
+  <a href="https://github.com/DaveJV/total-overhaul-mobile/releases/tag/v0.2.0-beta">Release notes</a>
+</p>
 
-This branch is the integrated v0.1.0-alpha interface. The single `tom` entry point, the shared stage and transport contracts, and the commands described here are implemented on this branch. This repository does not claim that a public release or tag exists.
+<p align="center">Created and maintained by <a href="https://github.com/DaveJV"><strong>DaveJV</strong></a></p>
 
-The full-overhaul runtime result is the user-reported Galaxy S24 Ultra run described in [limitations](docs/user/limitations.md). The real ADB backend has also completed a loopback session, using the test-only `--wsa-test-identity` path, against a Windows Subsystem for Android guest with a synthetic fixture: a fresh transfer of 5 files and 41,251 bytes, a resumed apply after a CRLF marker-readback failure, verify-only, a disconnect/reconnect with the identity and journal preserved, a no-write re-apply, and a full SHA-256 readback. That session did not launch the game, so runtime remains unverified. The synthetic acceptance suite covers USB/wireless parity and failure paths that were not reproduced on the loopback guest.
+<p align="center">v0.2.0-beta · Windows 10/11 (64-bit) · 16 MB portable download · No Python required</p>
 
-## v0.2.0-beta (planned, not implemented)
+<p align="center">
+  <img src="docs/images/transfer-method.png" alt="Total Overhaul Mobile wizard showing build-only, manual copy, USB and Wi-Fi transfer options" width="820">
+</p>
 
-[docs/release-beta.md](docs/release-beta.md) specifies a portable Windows x64 setup wizard and frozen CLI for package `0.2.0b1`. It is a plan. The repository does not yet record an accepted GUI build, portable bundle, or packaged smoke result, and the beta integration gate has not run. The supported workflow remains the v0.1.0-alpha CLI documented below.
+## Morrowind, wherever you go
 
-When implemented, the beta is planned to let a user without a Python installation run `TotalOverhaulMobile.exe` and `tom.exe` from one extracted folder, write the same TOML the CLI reads, and choose build-only, manual transfer, USB ADB, or wireless ADB. The draft user guide is [docs/user/gui.md](docs/user/gui.md); it describes specified behavior only and does not claim a completed implementation.
+Total Overhaul is a huge upgrade to Morrowind, but preparing hundreds of mods for Android by hand is a project in itself. Total Overhaul Mobile helps take care of that work for you. It reads your existing PC setup, prepares a separate copy for Android, optimizes textures and generates the OpenMW configuration with your intended mod load order.
 
-## What the tool does
+You keep your original installation. You choose how the finished files get to your phone.
 
-- Reads your existing effective OpenMW configuration, ordered data directories, content list, groundcover list, and fallback archives.
-- Inventories the profile and produces a frozen input manifest plus a size report.
-- Applies the conservative default texture policy: 1024 long-side tier by dropping whole top mip levels, with no pixel resampling. Semantic maps are kept out of the primary projection, and UI, font, lookup, special, and unknown formats are protected. Archives stay whole.
-- Reproduces the one oversized normal atlas with a user-supplied, pinned texconv build and independent validation, or stops with a clear error.
-- Generates an Android config bundle that preserves ordered content, groundcover, launcher layers, and the engine `resources/vfs-mw` layer.
-- Assembles a device-independent payload, final manifest, user config, and manual-transfer instructions without ADB.
-- Optionally deploys that payload over USB ADB or wireless ADB through one implementation, with deterministic selection, resumable batches, and explicit verification levels.
+### What you can do
 
-## What it does not do
+- **Find your installation:** automatically search for your OpenMW profile and Total Overhaul, or select them yourself.
+- **Build for Android:** create a separate mobile-ready game folder and configuration.
+- **Save storage:** prepare optimized textures while protecting special-purpose textures and preserving archives.
+- **Transfer your way:** use USB, Wi-Fi, manual copying or build locally without a connected phone.
+- **Pick up where you left off:** resume interrupted builds and supported transfers using the same workspace.
+- **Stay in control:** review compatibility warnings, select your device and confirm replacements. Your existing PC installation and saves are not modified.
 
-- It does not supply Morrowind, the Total Overhaul, OpenMW, texconv, or Android platform-tools.
-- It does not modify your PC installation or your existing saves.
-- It does not copy PC saves, PC engine resources, navmesh cache, or the PC shader chain.
-- It does not repack BSA archives, transform media, migrate saves, automate pairing, enable Android debugging, or support other devices as tested targets.
-- It does not claim runtime success from a successful transfer.
+## Getting started
 
-## Requirements at a glance
+**1. Prepare your game.** Install your own copy of Morrowind and follow the [Total Overhaul installation guide](https://modding-openmw.com/guides/auto/total-overhaul/windows) on your PC. Install the supported [OpenMW Android 0.51.0-20](https://github.com/Andiweli/OpenMW-Android/releases/tag/0.51.0-20) on your phone.
 
-- Windows 10 or 11 host, 64-bit.
-- Python 3.13.x. The project metadata requires `>=3.13,<3.14`.
-- Your own legitimate Morrowind installation and a Total Overhaul profile installed by following the official overhaul instructions.
-- Free host space for the source tree plus staging. The measured reference source mod tree is 121.74 GiB, and the reference final payload is 54.110 GiB.
-- For deployment: user-supplied Android platform-tools with a version that supports `adb pair` (30.0.0 or newer). The reference host uses 37.0.3.
-- For the atlas: a user-supplied texconv `DirectXTex may2026` whose SHA-256 matches the pinned value. The tool never downloads it.
-- A device with the pinned Android build. The reference target is Andiweli OpenMW Android 0.51.0-20 on arm64-v8a with GL4ES.
-- Phone free space of at least the payload plus the configured deploy reserve (default 1 GiB), measured immediately before deployment.
+**2. Download and extract.** Get the [Windows beta ZIP](https://github.com/DaveJV/total-overhaul-mobile/releases/download/v0.2.0-beta/TotalOverhaulMobile-0.2.0b1-win-x64.zip) and extract the entire folder. Open `TotalOverhaulMobile.exe`. No installer or separate Python setup is required.
 
-Full details: [prerequisites](docs/user/prerequisites.md).
+**3. Follow the wizard.** Find your installation, choose where to save the build, select your transfer method and review the compatibility check. The app guides you through preparing the files.
 
-## Documentation
+**4. Play on Android.** Transfer the prepared files, then configure OpenMW using the generated game folder and configuration instructions. See the [launcher setup guide](docs/user/launcher.md) for the final step.
 
-- [User documentation index](docs/user/index.md)
-- [Prerequisites and supported versions](docs/user/prerequisites.md)
-- [Build-only workflow](docs/user/build.md)
-- [Manual transfer](docs/user/manual-transfer.md)
-- [USB and wireless deployment](docs/user/deploy.md)
-- [Launcher setup, game folder, and arguments](docs/user/launcher.md)
-- [Reference results, limitations, and evidence](docs/user/limitations.md)
-- [Windows GUI wizard, planned v0.2.0-beta (draft)](docs/user/gui.md)
-- [v0.2.0-beta release plan](docs/release-beta.md)
-- [Changelog](CHANGELOG.md) and [v0.1.0-alpha release notes](docs/release-notes-v0.1.0-alpha.md)
+[Full setup walkthrough](docs/user/gui.md) · [Requirements](docs/user/prerequisites.md)
 
-## Build-only quick start
+## How much storage do I need?
 
-Build-only needs no phone, no serial, and no ADB. Install the project into a fresh virtual environment and run:
+A full reference conversion of Total Overhaul produced a **54.1 GiB** mobile payload with 679 content entries and 1,241 mod layers. On the reference Samsung Galaxy S24 Ultra, startup took roughly two minutes, with smooth gameplay reported afterward.
 
-```text
-python -m venv .venv
-.venv\Scripts\pip install .
-.venv\Scripts\tom --version
-.venv\Scripts\tom build --config <total-overhaul-mobile.toml>
-```
+Your results depend on your installed mods, texture choices, available storage and device. Allow plenty of free space for the source installation and the new build on your PC, plus the finished payload on your phone. The application checks available space before building or transferring.
 
-`tom build` writes the payload, `final-manifest.jsonl`, the generated config bundle, `resolved-config.json`, stage records, and manual-transfer instructions to the configured staging directory outside the repository. `tom stage <name>` runs one stage for diagnostics or resume; the names are `inventory`, `mobile-config`, `texture-plan`, `atlas`, `textures`, `assemble`, and `bundle`. `tom clean --stale` lists and then removes non-current stage directories under the configured output root with `--yes`.
+## Before you download
 
-The installed package is namespaced under `total_overhaul_mobile`; it does not install or shadow the PyPI `packaging`, `inventory`, `textures`, `mobile_config` or `compatibility` packages. See [build](docs/user/build.md).
+| | What you need |
+| --- | --- |
+| PC | Windows 10 or 11, 64-bit |
+| Game | Your own Morrowind installation and an installed Total Overhaul profile |
+| Android | Target build: Andiweli OpenMW 0.51.0-20, ARM64, GL4ES |
+| Storage | Enough free space for the separate mobile build and phone payload |
+| USB / Wi-Fi | [Android platform-tools](https://developer.android.com/tools/releases/platform-tools) and debugging enabled on your phone; not needed for build-only or manual copying |
 
-## Deploy quick start
+The beta targets the reference Android build above. Other engine builds and devices are not guaranteed to work. The full reference result predates the portable GUI; see [reference results and limitations](docs/user/limitations.md) for details. The current beta is a prerelease, and compatibility checks are not a guarantee that every mod will run.
 
-USB and wireless are equally supported by the same code path. Selection and route are explicit; the tool never guesses a device, never switches routes silently, and never handles your pairing code.
+## Help and documentation
 
-```text
-tom deploy --bundle <bundle-dir>
-tom deploy --bundle <bundle-dir> --serial <adb-serial-or-host:port> --dry-run
-tom deploy --bundle <bundle-dir> --serial <adb-serial-or-host:port> --apply
-```
+- [Setup guide](docs/user/gui.md): start here if you're new to the application.
+- [Requirements and supported versions](docs/user/prerequisites.md)
+- [Manual transfer](docs/user/manual-transfer.md) or [USB and Wi-Fi transfer](docs/user/deploy.md)
+- [Android launcher setup](docs/user/launcher.md)
+- [Reference results and known limitations](docs/user/limitations.md)
+- [Command-line and developer documentation](docs/development.md)
 
-The first command is a local payload check and does not contact a device. `--dry-run` contacts the selected device for preflight only and writes nothing. `--apply` transfers. Add `--verification full` for the opt-in device SHA-256 readback. The deploy report prints the selected route, the scoped install directory, the verification level achieved, and a separate `runtime_verified` field. Setup and recovery: [deploy](docs/user/deploy.md).
+Having trouble or have a suggestion? [Open an issue](https://github.com/DaveJV/total-overhaul-mobile/issues). Include your app version, phone model, OpenMW build and any relevant error message. Remove private paths or sensitive information from logs before sharing them.
 
-## Source and asset policy
+If this project helps you get Total Overhaul running on your phone, consider starring the repository so other Morrowind players can find it.
 
-The tool accepts explicit source, game, and output paths and discovers candidates only with confirmation. Source installations and saves are read-only. Generated inventories, caches, logs, hashes, and local paths stay outside Git. Do not commit assets, local paths, credentials, personal data, generated manifests, or large binaries.
+## License and credits
 
-The v0.1.0-alpha reference result is not a universal guarantee. Read [limitations](docs/user/limitations.md) before relying on any claim about a device, a different engine build, or a different overhaul.
+Total Overhaul Mobile is an independent project licensed under [GPL-3.0-only](LICENSE). It is not affiliated with Bethesda, OpenMW, the Modding-OpenMW team or the Android port.
 
-## License
-
-Copyright (c) 2026 DaveJV. The project code is licensed under the GNU General Public License, version 3 only (GPL-3.0-only). See [LICENSE](LICENSE). Game, mod, engine and third-party tool assets are not included or relicensed. Third-party runtime components retain their own licenses.
+Thank you to the [OpenMW](https://openmw.org/) community, [Modding-OpenMW](https://modding-openmw.com/), the [Android port](https://github.com/Andiweli/OpenMW-Android) and the mod authors whose work makes Total Overhaul possible. The application does not include or redistribute Morrowind, mods, OpenMW or external tools. You supply those separately.
